@@ -11,6 +11,7 @@ from rclpy.logging import get_logger
 
 from parking.perception.network import ParkingNet, decode
 from parking.perception.parking_spot import ParkingSpot
+from parking.perception.view import camera_area
 
 if TYPE_CHECKING:
     from parking.perception.view import ImageView
@@ -31,6 +32,7 @@ class ParkingSpotModel:
         root: str,
         model_config_path: str,
         view: ImageView,
+        config: dict | None = None,
     ):
         """Initializes the ParkingSpotModel.
 
@@ -39,13 +41,20 @@ class ParkingSpotModel:
             model_config_path (str): Path to the model configuration
             view (ImageView): View of the input images (image px <-> vehicle
                 frame mm)
+            config (dict | None): Model configuration, replaces the file (e.g.
+                with overrides for the simulation)
         """
         self.logger = get_logger("parking_spot_model")
-        self.cfg = self._load_config(Path(root) / model_config_path)
+        self.cfg = config or self._load_config(Path(root) / model_config_path)
         self.view = view
         self.network: torch.nn.Module | None = None
         self.classes: list[str] = []
         self._load_model(Path(root) / self.detector_config["model_path"])
+        # Threads of PyTorch (Ultralytics sets cores - 1 when imported). Fewer
+        # threads are faster if other processes need the CPU (e.g. the simulation).
+        if self.cfg.get("torch_threads"):
+            torch.set_num_threads(int(self.cfg["torch_threads"]))
+        self.logger.info(f"PyTorch threads: {torch.get_num_threads()}")
 
     @property
     def detector_config(self) -> dict:
@@ -79,6 +88,10 @@ class ParkingSpotModel:
                 continue  # Camera not calibrated
             if mode == "keypoint_confidence" and corner_conf is not None:
                 visible = np.asarray(corner_conf) >= threshold
+                # A corner on the image border is no real corner, the spot continues
+                # outside of the image. Otherwise the rectangle fit could take a cut
+                # off edge for the opening of a perpendicular spot.
+                visible &= ~self._on_image_border(corners_px, image.shape)
             else:
                 visible = self._corners_visible(corners_px, valid_area)
             spots.append(
@@ -103,12 +116,29 @@ class ParkingSpotModel:
         Returns:
             np.ndarray: mask with the same shape as the image, eroded by the border
         """
-        border = int(self.cfg.get("visibility_border", 8))
-        mask = (image > 0).astype(np.uint8)
-        # Close small black spots inside the image (e.g. dark tar)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
-        mask = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-        return cv2.erode(mask, np.ones((2 * border + 1,) * 2, np.uint8))[1:-1, 1:-1]
+        return camera_area(image, int(self.cfg.get("visibility_border", 8)))
+
+    def _on_image_border(
+        self, corners_px: np.ndarray, shape: tuple[int, ...]
+    ) -> np.ndarray:
+        """Checks for every corner whether it lies on the image border.
+
+        Args:
+            corners_px (np.ndarray): corners in px with shape (4, 2)
+            shape (tuple): shape of the image
+
+        Returns:
+            np.ndarray: bool array with shape (4,)
+        """
+        border = float(self.cfg.get("image_border", 3))
+        height, width = shape[:2]
+        x, y = corners_px[:, 0], corners_px[:, 1]
+        return (
+            (x < border)
+            | (y < border)
+            | (x > width - 1 - border)
+            | (y > height - 1 - border)
+        )
 
     @staticmethod
     def _corners_visible(corners_px: np.ndarray, valid_area: np.ndarray) -> np.ndarray:
@@ -194,6 +224,7 @@ def create_model(
     root: str,
     model_config_path: str,
     view: ImageView,
+    config: dict | None = None,
 ) -> ParkingSpotModel:
     """Creates the detector selected in the model configuration (key "detector").
 
@@ -201,12 +232,15 @@ def create_model(
         root (str): Root path of the package
         model_config_path (str): Path to the model configuration
         view (ImageView): View of the input images
+        config (dict | None): Model configuration, replaces the file
 
     Returns:
         ParkingSpotModel: ParkingNet or YOLO pose model
     """
-    with (Path(root) / model_config_path).open() as file:
-        detector = yaml.safe_load(file)["detector"]
+    if config is None:
+        with (Path(root) / model_config_path).open() as file:
+            config = yaml.safe_load(file)
+    detector = config["detector"]
 
     if detector == ParkingSpotModel.DETECTOR:
         model_class = ParkingSpotModel
@@ -218,4 +252,4 @@ def create_model(
     else:
         raise ValueError(f"Unknown detector '{detector}' in {model_config_path}")
 
-    return model_class(root, model_config_path, view)
+    return model_class(root, model_config_path, view, config)

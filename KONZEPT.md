@@ -112,8 +112,8 @@ Vorhanden sind 6 Rosbags vom 28.10.2026, jeweils 18–35 s, die **nur `/camera/i
 ### 3.1 ROS-Graph
 
 ```text
-vimbax_camera ──/camera/image/raw──► camera_preprocessing ──/camera/image/undistorted──┐
-                                       (Entzerrung, BEV)  ──/camera/image/bev──────────┤
+vimbax_camera ──/camera/image/raw──► camera_preprocessing ──/camera/image/bev/x_m150_2000/y_m1200_1200/r3──┐
+                                       (Entzerrung, BEV)                                │
                                                                                         ▼
 pose_estimation ──/pose_estimation/pose──────────────────────────────► parking_perception_node
                                                                          │
@@ -129,7 +129,7 @@ pose_estimation ──/pose_estimation/pose────────────�
 
 ```text
 Bild (Topic der gewählten Ansicht)
-  │  view.prepare()                     ── perception/view.py, perception/bev.py
+  │  view.prepare()                     ── perception/view.py (Bild kommt fertig von camera_preprocessing)
   ▼
 Eingangsbild des Detektors (z. B. Parking-BEV 800×717)
   │  YOLO26n-Pose                       ── perception/yolo_model.py
@@ -139,7 +139,7 @@ Detektionen: Klasse, Score, 4 Ecken [px], Konfidenz je Ecke
   ▼
 ParkingSpot (Fahrzeug-KS, mm) + Sichtbarkeit je Ecke
   │  Rechteck-Fit mit Regelmaßen         ── perception/geometry.py
-  │  Tracking über Frames                ── perception/tracker.py
+  │  Tracking über Frames                ── perception/kalman_tracker.py
   ▼
 Tracks: Pose, Größe, Klasse (Mehrheitsentscheid), Bestätigung
   │  Prüfung + Zielpose + Bahn           ── planning/target.py, planning/planner.py
@@ -155,16 +155,16 @@ ROS-Topics
 | Schicht | Module | ROS-abhängig | Zweck |
 |---|---|---|---|
 | ROS-Anbindung | `parking_perception_node.py` | ja | Parameter, Topics, Timer, Nachrichten |
-| Ansicht | `perception/view.py`, `perception/bev.py` | nein (Kalibrierung aus `camera_preprocessing`) | Bildvorbereitung, px ↔ mm |
+| Ansicht | `perception/view.py` (+ `RegionBirdseye` aus `camera_preprocessing`) | nein (Kalibrierung aus `camera_preprocessing`) | Prüfung des Bildes, px ↔ mm |
 | Detektion | `perception/model.py`, `perception/yolo_model.py` | nein | Netz, Sichtbarkeit der Ecken |
 | Geometrie | `perception/geometry.py` | nein | Pose2D, Kabsch, Rechteck-Fit, Polygon-Abstände |
-| Tracking | `perception/tracker.py` | nein | Zuordnung, Glättung, Klassen-Vote |
+| Tracking | `perception/kalman_tracker.py` (+ `perception/tracker.py`: Auswahl, alter Tracker) | nein | Kalman-Filter, Zuordnung, Status-Wahrscheinlichkeit, Sichtfeld |
 | Planung | `planning/*` | nein | Fahrzeug, Prüfungen, Planer, Bahn |
 | Orchestrierung | `pipeline.py` | nein | verbindet Geometrie, Tracking, Planung |
 | Werkzeuge | `tools/*.py` | Rosbag-Lesen | Extraktion, Offline-Test, CVAT-Anbindung |
 
 Prinzipien:
-- **ROS-freier Kern:** Die Geometrie, das Tracking und die Planung sind reines numpy und mit pytest testbar (37 Unit-Tests). Node und Offline-Tool verwenden denselben Code.
+- **ROS-freier Kern:** Die Geometrie, das Tracking und die Planung sind reines numpy und mit pytest testbar (69 Unit-Tests). Node und Offline-Tool verwenden denselben Code.
 - **Konfiguration statt Code:** Ansicht, Modell, Regelmaße, Fahrzeug, Tracking und Planung stehen in YAML-Dateien (Abschnitt 17.2).
 - **Austauschbarer Detektor:** `detector: 'yolo_pose' | 'parking_net'` und ein Modell pro Ansicht.
 
@@ -178,7 +178,7 @@ Prinzipien:
 |---|---|---|---|---|
 | `bev` (camera_preprocessing) | feste Homographie, 800 × 640 | x −0,12…1,28 m, y −0,92…1,0 m, ~2,0 m² | ~2,2 × 2,4 mm/px konstant | Rechtecke, konstante Größe |
 | `undistorted` | entzerrtes Kamerabild, 800 × 640 | bis ≥ 3 m, ±2 m, ~8,3 m² (bis 3 m geprüft) | 3/1,3 mm/px bei 0,3 m; 12/2,7 bei 1 m; 50/5,5 bei 2,5 m (vor/seitlich) | Trapeze, Größe abhängig von der Entfernung |
-| **`parking_bev`** (dieses Paket) | eigene Homographie aus dem entzerrten Bild | x −0,15…2,0 m, y ±1,2 m | 3 mm/px konstant, 800 × 717 | Rechtecke, konstante Größe |
+| **`parking_bev`** (berechnet in `camera_preprocessing`, `/camera/image/bev/x_m150_2000/y_m1200_1200/r3`) | eigene Homographie aus dem entzerrten Bild | x −0,15…2,0 m, y ±1,2 m | 3 mm/px konstant, 800 × 717 | Rechtecke, konstante Größe |
 
 ### 4.2 Entscheidung: `parking_bev`
 
@@ -339,8 +339,27 @@ Nicht bestandene Detektionen zählen für die Klasse, aber nicht für die Lage. 
 
 ### 7.3 Tracking
 
-| Baustein | Umsetzung |
+Zwei Tracker mit gleicher Schnittstelle, Auswahl über `tracker.method` in `config/planning.yaml`: **`kalman`** (Standard, `KalmanSpotTracker`) und **`ema`** (erste Version, `SpotTracker`, für Vergleiche). Der Kalman-Tracker übernimmt das Konzept des Pakets `tracking` (Kalman-Filter, Mahalanobis-Gating, Ungarischer Algorithmus, entfernungsabhängiges Messrauschen) und passt es an statische Parkplätze an. Die Parameternamen entsprechen `config/tracking_params.yaml` des Pakets `tracking`, damit der Tracker später dorthin verschoben werden kann.
+
+| Baustein | Umsetzung (`kalman`) |
 |---|---|
+| Bezugssystem | global (mit `/pose_estimation/pose`), sonst Fahrzeug-KS (Rosbags ohne Pose); beim Wechsel Reset |
+| Zustand | Mittelpunkt (x, y) mit 2×2-Kovarianz, Richtung ψ, Länge, Breite je mit Varianz (getrennt gefiltert) |
+| Prädiktion | statisch: nur die Unsicherheit wächst mit `q_* · √dt` (Drift der Pose). Im Fahrzeug-KS zusätzlich die gemeinsame Verschiebung aller Plätze (Median der Zuordnungen) mit Unsicherheit `q_motion` |
+| Messrauschen | `r_pos · d / r_dist_ref` (mind. 10 %, wie im Paket `tracking`), quadratisch addiert mit dem Fit-Residuum; 3 Ecken: Maße ×2; 2-Ecken-Fit: Lage ×2, Länge nicht gemessen |
+| Zuordnung | Ungarischer Algorithmus auf der Mahalanobis-Distanz von (x, y, ψ), getrennt nach Art (90°/parallel), **nicht** nach Status; Gate `max_distance` 3,4 (χ² 99 %, 3 FG). ψ-Abweichung auf ±90° (Rechteck um 180° symmetrisch) |
+| Status | Wahrscheinlichkeit frei/besetzt/gesperrt aus den mit dem Score gewichteten Detektionen, Vergessensfaktor 0,85; ein Ziel braucht `p(frei) ≥ 0,6` |
+| Bestätigung | ≥ 3 Detektionen, davon ≥ 2 geometrisch zuverlässig; unzuverlässige Detektionen zählen nur für den Status |
+| Sichtfeld | Ein Platz, der nicht vollständig im Bild liegt (schwarzer Bereich, Bildrand, neben dem Fahrzeug), ist *verdeckt*: fehlende Detektionen zählen nicht. Er bleibt bis `max_hidden_time` (15 s) oder bis er weiter als `max_x`/`max_y` vom Fahrzeug entfernt ist |
+| Löschen | nach `max_age` (10) Frames ohne Detektion, in denen der Platz sichtbar war |
+| Doppelte Tracks | gleiche Art und Mittelpunkte näher als `duplicate_distance` (150 mm): der Track mit mehr Detektionen bleibt |
+| Zeit | `dt` aus den Zeitstempeln der Bilder (Node: Header, Rosbag-Tool: Bag-Zeitstempel), sonst `dt` (0,1 s) |
+
+Vergleich auf `rosbag2_2026_10_28-13_36_43` (354 Frames, `parking_bev`, `--every 3`, mit visueller Odometrie): `ema` 31 bestätigte Tracks und 12 Zielwechsel, `kalman` 14 Tracks und 2 Zielwechsel bei gleich vielen Frames mit Ziel (285 bzw. 298). Die gemessene Länge der 90°-Plätze streut mit `kalman` weniger (5–95 %: 443–488 mm statt 434–633 mm).
+
+Eine Prädiktion mit Rotation (Kabsch über die Platzmittelpunkte) wurde getestet und wegen zu großen Rauschens verworfen. Sie erzeugte 5× so viele Tracks.
+
+---|---|
 | Bezugssystem | global (mit `/pose_estimation/pose`), sonst Fahrzeug-KS (Rosbags ohne Pose); beim Wechsel Reset |
 | Prädiktion | alle Plätze statisch → gemeinsame Verschiebung je Frame, geschätzt als Median der Zuordnungsresiduen (konstante Geschwindigkeit, wie der Prädiktionsschritt eines Kalman-Filters); klingt ohne Zuordnung ab |
 | Zuordnung | greedy nach kleinstem Mittelpunktabstand, gleiche Art, Gating 250 mm |
@@ -415,7 +434,7 @@ Gewählt wird der machbare Kandidat mit der kürzesten Bahn, optional eingeschr�
 
 | Richtung | Topic | Typ | Inhalt |
 |---|---|---|---|
-| ein | `/camera/image/bev` oder `/camera/image/undistorted` | `sensor_msgs/Image` | je nach Parameter `view` |
+| ein | `/camera/image/bev/x_m150_2000/y_m1200_1200/r3` (parking_bev), `/camera/image/bev` oder `/camera/image/undistorted` | `sensor_msgs/Image` | je nach Parameter `view` |
 | ein | `/pose_estimation/pose` | `geometry_msgs/Pose` | Fahrzeugpose (mm, `orientation.z` = Gierwinkel) |
 | aus | `/parking/path` | `nav_msgs/Path` | Posen der Hinterachse alle 20 mm, Fahrzeug-KS zum Bildzeitpunkt, mm, Quaternion; **leer ohne Ziel** |
 | aus | `/parking/target_pose` | `geometry_msgs/PoseStamped` | Zielpose der Hinterachse |
@@ -721,11 +740,12 @@ Für N1 (≥ 10 Hz) ist auf dem NUC voraussichtlich ein Export nach ONNX/OpenVIN
 | `parking/parking_perception_node.py` | ROS-Node |
 | `parking/pipeline.py` | Orchestrierung ohne ROS |
 | `parking/perception/view.py` | Ansichten `bev`, `undistorted`, `parking_bev` |
-| `parking/perception/bev.py` | Parking-BEV (Homographie, px ↔ mm) |
+| `camera_preprocessing/transformation/region_birdseye.py` | Vogelperspektive beliebiger Bereiche (Homographie, px ↔ mm, Topic-Name), berechnet in `camera_preprocessing` |
 | `parking/perception/model.py`, `yolo_model.py` | Detektoren, Sichtbarkeit je Ecke |
 | `parking/perception/network.py` | ParkingNet (Baseline) |
 | `parking/perception/geometry.py` | Pose2D, Kabsch, Rechteck-Fit |
-| `parking/perception/tracker.py` | Tracking |
+| `parking/perception/kalman_tracker.py` | Tracking mit Kalman-Filtern (`KalmanSpotTracker`) |
+| `parking/perception/tracker.py` | `Measurement`, Auswahl des Trackers, alter Tracker (`SpotTracker`, `method: ema`) |
 | `parking/perception/visualization.py` | Debug-Bild |
 | `parking/planning/vehicle.py`, `path.py`, `planner.py`, `target.py` | Fahrzeug, Bahn κ(s), Planer, Prüfungen und Auswahl |
 | `parking/training/dataset.py`, `yolo_export.py` | CVAT-Import, YOLO-Export mit Sichtbarkeit |
@@ -760,7 +780,7 @@ python3 src/parking/tools/extract_frames.py <bag> src/parking/data/frames_parkin
 python3 src/parking/tools/run_pipeline_on_bag.py ~/rosbags/rosbag2_2026_10_28-13_38_33 /tmp/parking_eval \
     --view parking_bev --video --show-detections
 
-# Live (view: "parking_bev", image_subscriber: "/camera/image/undistorted" in ros_params.yaml)
+# Live (view: "parking_bev", image_subscriber: "" (Topic aus model.yaml berechnet) in ros_params.yaml)
 ros2 launch camera_preprocessing camera_preprocessing.launch.py
 ros2 launch parking parking_perception.launch.py debug:=True
 ros2 bag play ~/rosbags/rosbag2_2026_10_28-13_38_33

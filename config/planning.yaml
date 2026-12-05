@@ -29,21 +29,77 @@ spot_geometry:
 # detection is only used for the pose of the spot if the fit is good.
 rectangle_fit:
   min_visible_corners: 3
+  # Perpendicular spots with exactly two neighboring corners reliable: they are the
+  # short side at the road (opening), the long sides lead away from the vehicle (the
+  # outer corners lie outside of the view). The spot is completed to that side.
+  two_corner_fit: true
+  opening_range: [0.7, 2.0] # Plausible measured opening / nominal width
+  # The spot is completed to the side of the two corners guessed by the detector
+  # (not away from the vehicle: standing in a spot, the neighbors only show their
+  # back corners). Minimum distance of the guessed corners from the visible edge,
+  # relative to the nominal width, otherwise the side is unknown.
+  min_guessed_offset: 0.5
+  # Depth = nominal depth * measured opening / nominal width (aspect ratio of the
+  # regulations), matches the current bird's eye view, which enlarges the side
+  # regions. false: always the nominal depth.
+  depth_from_opening: true
   refine_iterations: 2 # Refits with the measured size (all corners visible), 0: off
   max_residual: 50 # RMS distance of the corners to the rectangle
   size_tolerance: 0.35 # Maximum relative deviation of the measured from the nominal size
 
-# Tracking of the spots over several frames (tracker.SpotTracker)
+# Tracking of the spots over several frames (perception.tracker.create_tracker).
+# The names of the kalman parameters match config/tracking_params.yaml of the tracking
+# package (max_age, min_hits, max_distance, q_pos, r_pos, r_dist_ref, sigma_pos_init,
+# duplicate_distance, max_x, max_y, dt), so the spot tracker can be moved there with
+# a prefix (e.g. spot_q_pos). Differences: q_* are per sqrt(s) (scaled with the time
+# step), max_age only counts frames in which the spot is completely in view.
 tracker:
-  gate: 250 # Maximum distance of the centers for the association
-  smoothing: 0.4 # Weight of a new measurement in the moving average
-  min_hits: 3 # Detections until a spot is confirmed
-  min_valid_hits: 2 # Thereof with reliable geometry
-  max_misses: 10 # Frames without detection until a spot is deleted
-  vote_window: 15 # Number of the last detections for the class vote
-  # Predict the tracks with the common motion of all spots (constant velocity).
-  # Needed for tracking in the moving vehicle frame (no pose, e.g. the rosbags).
-  predict_motion: true
+  method: kalman # kalman (KalmanSpotTracker) or ema (SpotTracker, first version)
+  kalman:
+    dt: 0.1 # Time step (s) without time stamps (first frame, rosbag tools)
+    # --- Lifecycle ---
+    min_hits: 3 # Detections until a spot is confirmed
+    min_valid_hits: 2 # Thereof with reliable geometry
+    max_age: 10 # Frames without detection until deletion (only counted while in view)
+    max_hidden_time: 15.0 # Seconds a spot out of view is kept (e.g. next to the vehicle)
+    max_x: 3000.0 # Spots farther from the vehicle (forward/backward) are deleted
+    max_y: 2000.0 # Spots farther from the vehicle (left/right) are deleted
+    duplicate_distance: 150.0 # Spots of the same kind closer than this are merged (0: off)
+    # --- Association ---
+    # Gate of the Mahalanobis distance of (x, y, yaw), 3.37: chi^2 99 %, 3 DoF.
+    # Neighboring perpendicular spots are 350 mm apart, with sigma_pos_init and r_pos
+    # a new track does not take over the detection of its neighbor.
+    max_distance: 3.4
+    # --- Process noise (static spots, drift of the pose per sqrt(s)) ---
+    q_pos: 20.0 # Center (mm)
+    q_yaw: 2.0 # Direction of the long side (deg)
+    q_size: 5.0 # Length and width (mm)
+    q_motion: 0.3 # Uncertainty of the common motion, relative (only without pose)
+    # --- Measurement noise ---
+    r_pos: 40.0 # Center at r_dist_ref (mm), linear with the distance, plus the fit residual
+    r_dist_ref: 1000.0 # Reference distance of r_pos (mm)
+    r_yaw: 5.0 # Direction of the long side (deg)
+    r_size: 30.0 # Length and width with 4 visible corners (mm), 3 corners: twice
+    # --- Initial uncertainty of a new track ---
+    sigma_pos_init: 60.0 # Center (mm)
+    sigma_yaw_init: 10.0 # Direction (deg)
+    sigma_size_init: 60.0 # Length and width (mm)
+    # --- Status (free/occupied/blocked) ---
+    status_forgetting: 0.85 # Weight of the old votes per detection (~7 detections)
+    min_status_probability: 0.6 # Minimum probability of "free" for a target
+    # --- Without pose (vehicle frame) ---
+    predict_motion: true # Predict the common motion of all spots
+    motion_smoothing: 0.4 # Weight of a new motion estimate
+  ema:
+    gate: 250 # Maximum distance of the centers for the association
+    smoothing: 0.4 # Weight of a new measurement in the moving average
+    min_hits: 3 # Detections until a spot is confirmed
+    min_valid_hits: 2 # Thereof with reliable geometry
+    max_misses: 10 # Frames without detection until a spot is deleted
+    vote_window: 15 # Number of the last detections for the class vote
+    # Predict the tracks with the common motion of all spots (constant velocity).
+    # Needed for tracking in the moving vehicle frame (no pose, e.g. the rosbags).
+    predict_motion: true
 
 # Vehicle geometry (planning.vehicle.VehicleGeometry). Values of the simulation model
 # and the old parking_spot package, please measure on the real vehicle.

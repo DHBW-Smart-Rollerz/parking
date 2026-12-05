@@ -1,0 +1,10 @@
+# Values of config/model.yaml that differ in the Gazebo simulation
+# (launch/parking_simulation.launch.py, parameter model_config_overrides).
+parking_bev:
+  # The ground correction compensates the calibration of the real camera. The
+  # simulated camera is calibrated exactly (tools/calibrate_sim_camera.py).
+  ground_correction: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+
+# PyTorch threads of the detector: Gazebo, the bridge and the camera preprocessing
+# need the CPU as well, with all cores the detection takes 2.6 s instead of 0.4 s
+torch_threads: 3

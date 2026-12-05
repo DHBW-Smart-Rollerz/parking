@@ -16,7 +16,8 @@ cd ~/smarty_workspace && source install/setup.zsh
 Rosbag (/camera/image/raw, 2064x1544 mono8)
   │
   ├─ camera_preprocessing ──► /camera/image/undistorted
-  │                       └─► /camera/image/bev  (Vogelperspektive, 800x640)
+  │                       ├─► /camera/image/bev          (Vogelperspektive, 800x640)
+  │                       └─► /camera/image/bev/x_m150_2000/y_m1200_1200/r3  (Parking-BEV, 800x717)
   │                                  │
   │                                  ▼
   │                         parking_perception_node
@@ -61,15 +62,14 @@ ros2 launch camera_preprocessing camera_preprocessing.launch.py
 ros2 bag play /home/smartrollerz/rosbags/rosbag2_2026_10_28-13_36_43 --loop
 ```
 
-In `rqt_image_view` wählst du oben das Topic aus: `/camera/image/bev` für die Vogelperspektive oder `/camera/image/undistorted` für das entzerrte Kamerabild.
+In `rqt_image_view` wählst du oben das Topic aus: `/camera/image/bev/x_m150_2000/y_m1200_1200/r3` für die Parking-BEV (der Name enthält Bereich und Auflösung, siehe `bev_views` in `config/ros_params.yaml` von camera_preprocessing), `/camera/image/bev` für die normale Vogelperspektive oder `/camera/image/undistorted` für das entzerrte Kamerabild.
 
 Starte `rqt_image_view` mit `/usr/bin/python3`. Das Python aus pyenv hat kein PyQt5, deshalb bricht ein einfaches `rqt_image_view` mit einem ImportError ab.
 
-Die Parking-Node liest standardmäßig die Vogelperspektive. Um sie auf das entzerrte Bild umzustellen, änderst du in `config/ros_params.yaml` zwei Werte:
+Die Parking-Node liest die Ansicht `view` aus `config/ros_params.yaml` (Standard dort: `parking_bev`) und abonniert automatisch deren Topic (`image_subscriber: ""`). Für das entzerrte Bild reicht ein Wert, das Modell muss auf dieser Ansicht trainiert sein:
 
 ```yaml
-image_subscriber: "/camera/image/undistorted"
-birds_eye: false
+view: "undistorted"
 ```
 
 Optionen für `ros2 bag play`:
@@ -249,6 +249,49 @@ Danach kontrollierst du jedes Bild:
 - Ecken verschieben
 - Fehlende Parkplätze ergänzen
 - Falsche Parkplätze löschen
+
+### Regeln für die Parking-BEV (Datensätze in `data/BEV_PARKING/`)
+
+Diese Regeln gelten für die Bilder der Parking-BEV (800 × 717 px) und ersetzen bei Widerspruch die allgemeinen Regeln oben.
+
+1. **Annotieren, sobald im Bild selbst erkennbar ist, dass es ein Parkplatz ist und welche Klasse er hat.** Faustregel: mindestens zwei Ecken bzw. eine komplette Kante. Das gilt auch für Plätze am unteren Bildrand und direkt neben dem Fahrzeug. Bisher wurden solche Plätze mal annotiert und mal nicht.
+2. **Immer das vollständige Rechteck an der realen Lage.** Ecken im schwarzen Bereich setzt du auf die **Verlängerung der sichtbaren Linien**. Ecken außerhalb des Bildes setzt du auf den Bildrand. Diese Ecken bekommen beim Export die Sichtbarkeit 0 und zählen nicht in den Fehler.
+3. **Keine Nennmaße in Pixeln verwenden.** Die Vogelperspektive ist zum Rand hin verzerrt (Kalibrierung), ein 90°-Platz ist im Bild je nach Lage 117–200 px breit. Maßgeblich sind die Linien im Bild, nicht 350 × 500 mm.
+4. **Ecke = Schnittpunkt der Linienmitten.**
+5. **Bei 90°-Plätzen ist die kurze Seite an der Fahrbahn die Öffnung.** Die langen Seiten gehen vom Fahrzeug weg, meist links aus dem Bild.
+6. **Der Platz, in dem das eigene Fahrzeug steht,** wird mit seiner Klasse ohne das eigene Fahrzeug annotiert, also meist „free“.
+7. **Klasse über aufeinanderfolgende Bilder gleich halten.** Ein Platz wechselt nur, wenn sich tatsächlich etwas ändert.
+
+Vorannotation in der Parking-BEV, mit Vervollständigung unsicherer Ecken:
+
+```bash
+cvat-cli --server-host http://<cvat-host> --server-port 8080 --auth <benutzer> \
+    task auto-annotate <task-id> \
+    --function-file src/parking/tools/cvat_function_yolo.py \
+    -p model_path=str:src/parking/models/yolo_pose_parking_bev.pt \
+    -p image_size=int:800 -p complete_corners=bool:true \
+    --conf-threshold 0.3 --allow-unmatched-labels
+```
+
+Nach dem Export prüft `tools/check_annotations.py` die Datensätze auf typische Fehler und nennt dazu die Frame-Nummern im CVAT-Task:
+
+```bash
+python3 src/parking/tools/check_annotations.py src/parking/data/BEV_PARKING \
+    --model src/parking/models/yolo_pose_parking_bev.pt --report /tmp/annotation_report.md
+```
+
+### Auswertung auf dem Testset
+
+`BEV_Dataset_v4` (Bag 13_36_43) ist das Testset (`TEST_BAGS` im Notebook) und kommt nie ins Training. `tools/evaluate_model.py` wertet ein Modell darauf aus: Erkennungsrate pro Klasse, Eckenfehler in mm und Ergebnis des Rechteck-Fits (gleicher Detektor und Fit wie im Node), mit `--map` zusätzlich die mAP von Ultralytics. Nach jedem neuen Training ausführen und mit der Baseline in `docs/evaluation/` vergleichen:
+
+```bash
+python3 src/parking/tools/evaluate_model.py \
+    src/parking/data/BEV_PARKING/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43 \
+    --model src/parking/models/<neues_modell>.pt --map \
+    --report src/parking/docs/evaluation/<name>.md --json src/parking/docs/evaluation/<name>.json
+```
+
+Achtung: v4 wurde mit dem Baseline-Modell vorannotiert. Für dieses Modell sind Eckenfehler und Klassen deshalb zu optimistisch (Spalte „Unchanged“). Für neue Modelle gilt das nicht.
 
 ---
 

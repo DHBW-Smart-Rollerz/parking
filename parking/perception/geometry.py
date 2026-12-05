@@ -205,6 +205,45 @@ def fit_rectangle(
     return fit
 
 
+def rectangle_from_edge(
+    first: np.ndarray, second: np.ndarray, depth: float, toward: np.ndarray
+) -> RectangleFit:
+    """Construct a rectangle from one known edge and the known depth.
+
+    Used for perpendicular parking spots with only two neighboring corners visible,
+    while the other corners lie outside of the image: the spot extends by its
+    nominal depth from the visible edge to the side of the other corners.
+
+    Args:
+        first: First corner of the edge in mm with shape (2,).
+        second: Second corner of the edge in mm with shape (2,).
+        depth: Depth of the rectangle perpendicular to the edge in mm.
+        toward: Point on the side the rectangle extends to (e.g. the mean of the
+            corners the detector guessed outside of the image).
+
+    Returns:
+        The rectangle; its long side (local x axis) is the depth, the measured width
+        is the length of the edge, the residual is 0 (no redundancy).
+    """
+    first, second = np.asarray(first, dtype=float), np.asarray(second, dtype=float)
+    edge = second - first
+    normal = np.array([-edge[1], edge[0]]) / np.linalg.norm(edge)
+    middle = (first + second) / 2
+    if np.dot(normal, np.asarray(toward, dtype=float) - middle) < 0:
+        normal = -normal
+    center = middle + normal * depth / 2
+    yaw = normalize_angle(2 * math.atan2(normal[1], normal[0])) / 2
+    width = float(np.linalg.norm(edge))
+    return RectangleFit(
+        pose=Pose2D(float(center[0]), float(center[1]), yaw),
+        length=depth,
+        width=width,
+        residual=0.0,
+        measured_length=depth,
+        measured_width=width,
+    )
+
+
 def fit_rigid_transform(
     source: np.ndarray, target: np.ndarray, weights: np.ndarray | None = None
 ) -> Pose2D:
@@ -240,6 +279,8 @@ def fit_rigid_transform(
 
 # Weight of a corner that is not visible in the rectangle fit
 HIDDEN_CORNER_WEIGHT = 0.01
+# With fewer visible corners, the guessed corners select the corner assignment
+MIN_CORNERS_FOR_ASSIGNMENT = 3
 
 
 def _fit_rectangle(
@@ -250,8 +291,15 @@ def _fit_rectangle(
     weights = np.where(visible, 1.0, HIDDEN_CORNER_WEIGHT)
     # The residual only considers the visible corners
     residual_weights = visible / visible.sum()
+    # Two visible corners fit any side of the template, the assignment would only
+    # depend on the length of the visible edge (e.g. a short side enlarged by the
+    # bird's eye view fits the long side better and the rectangle turns by 90 deg
+    # into the road). Then the corners guessed by the detector decide which side it
+    # is and to which side the rectangle extends: the assignment is selected by the
+    # residual of all corners.
+    select_by_all = int(visible.sum()) < MIN_CORNERS_FOR_ASSIGNMENT
 
-    best: tuple[float, Pose2D, np.ndarray] | None = None
+    best: tuple[float, float, Pose2D, np.ndarray] | None = None
     for direction in (1, -1):
         for shift in range(4):
             # Detected corner of every template corner
@@ -262,10 +310,15 @@ def _fit_rectangle(
 
             errors = np.sum((pose.to_parent(template) - target) ** 2, axis=1)
             residual = float(np.sqrt(np.sum(residual_weight * errors)))
-            if best is None or residual < best[0]:
-                best = (residual, pose, target)
+            selection = residual
+            if select_by_all:
+                all_pose = fit_rigid_transform(template, target)
+                all_errors = np.sum((all_pose.to_parent(template) - target) ** 2, 1)
+                selection = float(np.sqrt(np.mean(all_errors)))
+            if best is None or selection < best[0]:
+                best = (selection, residual, pose, target)
 
-    residual, pose, target = best  # type: ignore[misc]
+    _, residual, pose, target = best  # type: ignore[misc]
     # The rectangle is symmetric, use the yaw in [-90, 90) deg
     pose = Pose2D(pose.x, pose.y, normalize_angle(2 * pose.yaw) / 2)
     local = pose.to_local(target)

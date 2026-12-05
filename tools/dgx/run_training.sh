@@ -18,18 +18,34 @@ mkdir -p "${PYTHONUSERBASE}" "${YOLO_CONFIG_DIR}" "${MPLCONFIGDIR}"
 MODEL=${MODEL:-yolo26n-pose.pt}
 IMGSZ=${IMGSZ:-800}
 EPOCHS=${EPOCHS:-150}
+# Time budget of the training in hours, below the SLURM limit (--time=01:00:00), so it
+# ends cleanly with the best model saved
+HOURS=${HOURS:-0.83}
+# One data loader process per CPU core of the job
+WORKERS=${SLURM_CPUS_PER_TASK:-2}
 
-echo "Installiere Ultralytics..."
-# The PyTorch of the container (2.2) is built against NumPy 1.x, NumPy 2 breaks it
-# ("Numpy is not available"). OpenCV < 4.11 still supports NumPy 1.x.
-pip install --user --quiet --no-warn-script-location \
-    ultralytics==8.4.193 "numpy<2" "opencv-python<4.11"
-pip uninstall --quiet -y opencv-python || true
-pip install --user --quiet --no-warn-script-location \
-    "opencv-python-headless<4.11" "numpy<2"
-python3 -c "import numpy, ultralytics, cv2, torch; print('numpy', numpy.__version__, '| ultralytics', ultralytics.__version__, '| opencv', cv2.__version__, '| torch', torch.__version__, '| cuda', torch.cuda.is_available()); assert numpy.__version__.startswith('1.'), 'NumPy 2 installed'"
+echo "Überprüfe GPU-Sichtbarkeit im Container..."
+nvidia-smi -L
 
-echo "Starte Training: ${MODEL}, ${IMGSZ} px, ${EPOCHS} Epochen"
+# Checks the installed packages. The PyTorch of the container (2.2) is built against
+# NumPy 1.x, NumPy 2 breaks it ("Numpy is not available").
+check() {
+    python3 -c "import numpy, ultralytics, cv2, torch; print('numpy', numpy.__version__, '| ultralytics', ultralytics.__version__, '| opencv', cv2.__version__, '| torch', torch.__version__, '| cuda', torch.cuda.is_available()); assert numpy.__version__.startswith('1.') and ultralytics.__version__ == '8.4.193'"
+}
+
+# Install only once, later jobs use the installation in the project folder
+if ! check 2>/dev/null; then
+    echo "Installiere Ultralytics..."
+    # OpenCV < 4.11 still supports NumPy 1.x
+    pip install --user --quiet --no-warn-script-location \
+        ultralytics==8.4.193 "numpy<2" "opencv-python<4.11"
+    pip uninstall --quiet -y opencv-python || true
+    pip install --user --quiet --no-warn-script-location \
+        "opencv-python-headless<4.11" "numpy<2"
+    check
+fi
+
+echo "Starte Training: ${MODEL}, ${IMGSZ} px, bis ${EPOCHS} Epochen bzw. ${HOURS} h"
 cd /workspace/parking_training
 python3 train_yolo_pose.py dataset --model "${MODEL}" --imgsz "${IMGSZ}" \
-    --epochs "${EPOCHS}" --device 0 --workers 4
+    --epochs "${EPOCHS}" --hours "${HOURS}" --device 0 --workers "${WORKERS}"

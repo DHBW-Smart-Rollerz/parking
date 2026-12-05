@@ -4,28 +4,57 @@ The detector runs on one of three views, selected with the ROS parameter "view":
 
 - bev:         bird's eye view of camera_preprocessing (/camera/image/bev)
 - undistorted: undistorted camera image (/camera/image/undistorted)
-- parking_bev: larger bird's eye view of the parking package (perception/bev.py),
-               computed in the node from the undistorted image
-               (/camera/image/undistorted), section parking_bev of config/model.yaml
+- parking_bev: larger bird's eye view for parking, one of the additional bird's eye
+               views of camera_preprocessing (RegionBirdseye). Its region (x_range,
+               y_range, resolution) is the section parking_bev of config/model.yaml,
+               the topic is computed from it (bev_topic_name), e.g.
+               /camera/image/bev/x_m150_2000/y_m1200_1200/r3. camera_preprocessing
+               has to publish a view with the same values.
 
-The model has to be trained on the same view.
+The model has to be trained on the same view. Every view knows the topic of its
+image (topic), the node subscribes to it unless image_subscriber is set.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import cv2
 import numpy as np
 from camera_preprocessing.transformation.coordinate_transform import Unit
-
-from parking.perception.bev import ParkingBirdseye
+from camera_preprocessing.transformation.region_birdseye import RegionBirdseye
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from camera_preprocessing.transformation.coordinate_transform import (
         CoordinateTransform,
     )
 
 VIEWS = ("bev", "undistorted", "parking_bev")
+
+# Topics of the views of camera_preprocessing (parking_bev: computed from the region)
+TOPICS = {"bev": "/camera/image/bev", "undistorted": "/camera/image/undistorted"}
+
+
+def camera_area(image: np.ndarray, border: int = 8) -> np.ndarray:
+    """Return the mask of the image area with camera content.
+
+    The bird's eye views are black outside of the field of view of the camera. The
+    mask is eroded by the border, closer to the black area nothing is reliable.
+
+    Args:
+        image: Grayscale image of camera_preprocessing.
+        border: Distance to the black area and the image border in px.
+
+    Returns:
+        Mask (uint8, 1: camera content) with the shape of the image.
+    """
+    mask = (image > 0).astype(np.uint8)
+    # Close small black spots inside the image (e.g. dark tar)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    mask = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    return cv2.erode(mask, np.ones((2 * border + 1,) * 2, np.uint8))[1:-1, 1:-1]
 
 
 class ImageView:
@@ -42,10 +71,46 @@ class ImageView:
         self.transform = transform
         self.birds_eye = birds_eye
         self.name = "bev" if birds_eye else "undistorted"
+        self.topic = TOPICS[self.name]
 
     def prepare(self, image: np.ndarray) -> np.ndarray:
         """Turn the subscribed image into the input image of the detector."""
         return image
+
+    def field_of_view(
+        self, image: np.ndarray, border: int = 8
+    ) -> Callable[[np.ndarray], np.ndarray]:
+        """Return a test whether points of the vehicle frame are visible in the image.
+
+        Used by the tracker: a parking spot that is not completely visible (e.g.
+        next to the vehicle) is hidden, missing detections do not count.
+
+        Args:
+            image: Image of this view (after prepare).
+            border: Distance to the black area and the image border in px.
+
+        Returns:
+            Function of points (N, 2) in mm returning a bool array (N,).
+        """
+        height, width = image.shape[:2]
+        masks: list[np.ndarray] = []  # Computed on the first call (only with tracks)
+
+        def visible(points: np.ndarray) -> np.ndarray:
+            if not masks:
+                masks.append(camera_area(image, border))
+            mask = masks[0]
+            pixels = self.world_to_image(np.asarray(points, dtype=float))
+            if pixels is None:
+                return np.ones(len(points), bool)  # Not calibrated: no information
+            pixels = np.asarray(pixels, dtype=float)
+            inside = np.isfinite(pixels).all(axis=1)
+            u = np.where(inside, pixels[:, 0], -1).round().astype(int)
+            v = np.where(inside, pixels[:, 1], -1).round().astype(int)
+            inside &= (u >= 0) & (u < width) & (v >= 0) & (v < height)
+            inside[inside] = mask[v[inside], u[inside]] > 0
+            return inside
+
+        return visible
 
     def image_to_world(self, pixels: np.ndarray) -> np.ndarray | None:
         """Convert pixels of the view to the vehicle frame.
@@ -84,7 +149,11 @@ class ImageView:
 
 
 class ParkingBevView(ImageView):
-    """Bird's eye view of the parking package, computed from the undistorted image."""
+    """Parking bird's eye view, an additional bird's eye view of camera_preprocessing.
+
+    The topic is computed from the region, e.g.
+    /camera/image/bev/x_m150_2000/y_m1200_1200/r3.
+    """
 
     def __init__(self, transform: CoordinateTransform, config: dict):
         """Initialize the ParkingBevView.
@@ -95,11 +164,32 @@ class ParkingBevView(ImageView):
         """
         super().__init__(transform, birds_eye=True)
         self.name = "parking_bev"
-        self.birdseye = ParkingBirdseye.from_config(transform, config)
+        self.birdseye = RegionBirdseye.from_config(transform, config)
+        self.topic = self.birdseye.topic_name()
 
     def prepare(self, image: np.ndarray) -> np.ndarray:
-        """Compute the bird's eye view from the undistorted image."""
-        return self.birdseye.warp(image)
+        """Check the size of the received parking bird's eye view.
+
+        Raises:
+            ValueError: If the image does not have the size of the configured region
+                (wrong topic or region different from camera_preprocessing).
+        """
+        height, width = image.shape[:2]
+        if (width, height) != self.birdseye.size:
+            expected = f"{self.birdseye.size[0]}x{self.birdseye.size[1]}"
+            raise ValueError(
+                f"Image of {width}x{height} px, the section parking_bev of "
+                f"config/model.yaml expects {expected} px. image_subscriber has to "
+                f'be "" (computed: {self.topic}).'
+            )
+        return image
+
+    def from_undistorted(self, undistorted: np.ndarray) -> np.ndarray:
+        """Compute the view from the undistorted image like camera_preprocessing.
+
+        For tools reading rosbags with only the raw camera image.
+        """
+        return self.birdseye.warp(undistorted)
 
     def image_to_world(self, pixels: np.ndarray) -> np.ndarray | None:
         """Convert pixels of the view to the vehicle frame (mm)."""

@@ -1,0 +1,51 @@
+# Benchmark of the parking spot detection (tools/benchmark.py, parking/evaluation).
+# Minimum viable version of the concept in chapter 11 of the paper. All thresholds,
+# reference values and weights are starting values, check them with the first runs.
+# Results are only comparable with the same version: change "version" whenever a
+# value here or the test set changes.
+version: 1
+
+matching:
+  min_iou: 0.5 # Polygon IoU (mm) of a detection with an annotation of the same kind
+  target_gate: 200 # mm, target of the pipeline -> nearest annotated spot (L3)
+
+# Located: matched spot whose fitted center and orientation are within the tolerance.
+# Parking slot literature (PS2.0): 12 px / 10 deg and 6 px / 5 deg; here in mm
+# (3 mm/px of the parking bird's eye view).
+tolerances:
+  loose: { center: 36, yaw: 10 }
+  strict: { center: 18, yaw: 5 }
+
+pck_thresholds: [20, 50] # mm, share of the corners within this error
+
+# Minimum requirements: a model that fails one is not rated
+gates:
+  - { name: "G1 Sicherheit", metric: wrong_target_rate, max: 0.0 }
+  - { name: "G2 Echtzeit", metric: latency_p95_ms, max: 100.0 }
+  - { name: "G3 Keine vergessene Klasse", metric: min_class_recall, min: 0.70 }
+
+# Score: each metric mapped linearly from bad (0) to good (1), weights in percent.
+# Metrics without a value (not measurable with the test set) are left out and the
+# weights renormalized, the report lists them.
+score:
+  - { metric: macro_f1, bad: 0.70, good: 1.00, weight: 30 }
+  - { metric: center_error_median, bad: 100, good: 0, weight: 10 }
+  - { metric: center_error_p90, bad: 300, good: 50, weight: 5 }
+  - { metric: yaw_error_median, bad: 10, good: 0, weight: 5 }
+  - { metric: valid_fit_rate, bad: 0.50, good: 1.00, weight: 5 }
+  - { metric: target_coverage, bad: 0.50, good: 1.00, weight: 15 }
+  - { metric: time_to_first_target_s, bad: 3.0, good: 0.5, weight: 5 }
+  - { metric: target_switches_per_100, bad: 5, good: 0, weight: 5 }
+  - { metric: tracks_per_spot, bad: 3, good: 1, weight: 5 } # needs track ids in the ground truth
+  - { metric: latency_p95_ms, bad: 100, good: 40, weight: 15 }
+
+ratings: # highest first
+  - { min: 85, label: "einsatzbereit" }
+  - { min: 70, label: "brauchbar mit Schwaechen" }
+  - { min: 0, label: "nicht ausreichend" }
+
+bootstrap:
+  block_size: 10 # consecutive frames per block (frames are strongly correlated)
+  samples: 500
+  confidence: 0.95
+  seed: 0

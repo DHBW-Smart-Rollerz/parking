@@ -7,7 +7,7 @@ import nav_msgs.msg
 import rclpy
 import sensor_msgs.msg
 import std_msgs.msg
-import yaml
+from camera_preprocessing.transformation.calibration import Calibration
 from camera_preprocessing.transformation.coordinate_transform import (
     CoordinateTransform,
 )
@@ -16,6 +16,7 @@ from smarty_utils.enums import NodeState
 from smarty_utils.smarty_node import SmartyNode
 from timing import timer
 
+from parking.config import load_config
 from parking.perception import model, visualization
 from parking.perception.geometry import Pose2D
 from parking.perception.view import create_view
@@ -31,8 +32,9 @@ class ParkingPerceptionNode(SmartyNode):
             "parking_perception_node",
             "parking",
             node_parameters={
-                # Subscriber topics
-                "image_subscriber": "/camera/image/bev",
+                # Subscriber topics ("": topic of the view, e.g. the topic of the
+                # parking_bev computed from its region in config/model.yaml)
+                "image_subscriber": "",
                 "pose_subscriber": "/pose_estimation/pose",
                 # Publisher topics
                 "debug_image_publisher": "/parking/debug_image",
@@ -42,18 +44,21 @@ class ParkingPerceptionNode(SmartyNode):
                 # Parameters
                 "model_config_path": "config/model.yaml",
                 "planning_config_path": "config/planning.yaml",
+                # Files with values replacing those of the configs (e.g. for the
+                # simulation), "": none
+                "model_config_overrides": "",
+                "planning_config_overrides": "",
+                # Calibration of camera_preprocessing, "": its default (real camera)
+                "calibration_file": "",
+                "camera_config_file": "",
                 "view": "bev",
                 "use_pose": True,
                 "frame_id": "vehicle",
                 "state": NodeState.ACTIVE.value,
                 "debug": False,
             },
+            # image_subscriber is created below, its topic depends on the view
             subscribed_topics={
-                "image_subscriber": (
-                    sensor_msgs.msg.Image,
-                    self.image_callback,
-                    1,
-                ),
                 "pose_subscriber": (
                     geometry_msgs.msg.Pose,
                     self.pose_callback,
@@ -76,25 +81,67 @@ class ParkingPerceptionNode(SmartyNode):
         self.latest_pose: geometry_msgs.msg.Pose | None = None
 
         # Transformation between the image (px) and the vehicle frame (mm). Loads the
-        # calibration (calib.bin) of the camera_preprocessing package.
-        self.transform = CoordinateTransform(debug=self._debug)
+        # calibration (calib.bin) of the camera_preprocessing package, or the one
+        # given by the parameters (e.g. of the simulated camera).
+        self.transform = CoordinateTransform(
+            calib=self._calibration(), debug=self._debug
+        )
 
         # View of the detector (bev, undistorted or parking_bev), converts between
         # the image and the vehicle frame
-        with (Path(self.package_path) / self.model_config_path).open() as file:
-            model_config = yaml.safe_load(file)
-        self.view = create_view(self.view_name, self.transform, model_config)
+        self.model_config = load_config(
+            self._package_file(self.model_config_path),
+            self._package_file(self.get_parameter("model_config_overrides").value),
+        )
+        self.view = create_view(self.view_name, self.transform, self.model_config)
+        image_topic = self.get_parameter("image_subscriber").value or self.view.topic
+        if image_topic != self.view.topic:
+            self.get_logger().warning(
+                f"image_subscriber {image_topic} is not the topic of the view "
+                f"{self.view.name} ({self.view.topic})"
+            )
+        self.image_subscriber = self.create_subscription(
+            sensor_msgs.msg.Image, image_topic, self.image_callback, 1
+        )
+        self.get_logger().info(f"View {self.view.name}, image topic {image_topic}")
 
         self.model = model.create_model(
             root=self.package_path,
             model_config_path=self.model_config_path,
             view=self.view,
+            config=self.model_config,
         )
-        self.pipeline = ParkingPipeline.from_file(
-            f"{self.package_path}/{self.planning_config_path}"
+        self.pipeline = ParkingPipeline(
+            load_config(
+                self._package_file(self.planning_config_path),
+                self._package_file(
+                    self.get_parameter("planning_config_overrides").value
+                ),
+            )
         )
 
         self.get_logger().info("ParkingPerceptionNode initialized")
+
+    def _package_file(self, path: str) -> str:
+        """Return the path relative to the package share directory ("" stays "")."""
+        if not path:
+            return ""
+        return str(Path(self.package_path) / path)  # Absolute paths stay
+
+    def _calibration(self) -> Calibration | None:
+        """Load the calibration given by the parameters (None: default)."""
+        calibration_file = self.get_parameter("calibration_file").value
+        if not calibration_file:
+            return None
+        camera_config_file = self.get_parameter("camera_config_file").value
+        paths = {"calibration_path": self._package_file(calibration_file)}
+        if camera_config_file:  # Otherwise the config of camera_preprocessing
+            paths["config_path"] = self._package_file(camera_config_file)
+        calibration = Calibration(**paths)
+        calibration.setup()
+        if not calibration.all_calibrated:
+            raise RuntimeError(f"Calibration {calibration_file} could not be loaded")
+        return calibration
 
     @property
     def model_config_path(self) -> str:
@@ -129,11 +176,22 @@ class ParkingPerceptionNode(SmartyNode):
             root=self.package_path,
             model_config_path=self.model_config_path,
             view=self.view,
+            config=self.model_config,
         )
         self.pipeline.reset()
 
     def pose_callback(self, msg: geometry_msgs.msg.Pose) -> None:
-        """Store the latest vehicle pose from the pose estimation."""
+        """Store the latest vehicle pose from the pose estimation.
+
+        A diverged estimation (not finite) is ignored, the last valid pose is kept.
+        """
+        values = (msg.position.x, msg.position.y, msg.orientation.z)
+        if not all(math.isfinite(value) for value in values):
+            self.get_logger().warn(
+                "Pose of the pose_estimation is not finite, ignored",
+                throttle_duration_sec=5.0,
+            )
+            return
         self.latest_pose = msg
 
     def image_callback(self, msg: sensor_msgs.msg.Image) -> None:
@@ -153,8 +211,12 @@ class ParkingPerceptionNode(SmartyNode):
             image = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding="8UC1")
 
         with timer.Timer(name="view", filter_strength=40):
-            # E.g. the parking bird's eye view from the undistorted image
-            image = self.view.prepare(image)
+            # Input image of the detector (parking_bev: only a check of the size)
+            try:
+                image = self.view.prepare(image)
+            except ValueError as error:
+                self.get_logger().error(str(error), throttle_duration_sec=5.0)
+                return
 
         with timer.Timer(name="prediction", filter_strength=40):
             # Get the detected parking spots in the vehicle frame
@@ -169,7 +231,16 @@ class ParkingPerceptionNode(SmartyNode):
                     self.latest_pose.position.y,
                     self.latest_pose.orientation.z,  # yaw in rad (pose_estimation)
                 )
-            result = self.pipeline.update(spots, vehicle_pose)
+            # Time stamp of the image (time step of the tracker), 0: not set
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            result = self.pipeline.update(
+                spots,
+                vehicle_pose,
+                stamp=stamp if stamp > 0 else None,
+                field_of_view=self.view.field_of_view(
+                    image, int(self.model_config.get("visibility_border", 8))
+                ),
+            )
 
         with timer.Timer(name="publish", filter_strength=40):
             self.publish_result(result, msg.header)

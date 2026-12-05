@@ -26,8 +26,14 @@ def main() -> None:
     parser.add_argument("--imgsz", type=int, default=800, help="800: parking_bev")
     parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--patience", type=int, default=50)
-    parser.add_argument("--batch", type=int, default=32)
-    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--workers", type=int, default=2, help="Data loader processes")
+    parser.add_argument(
+        "--hours",
+        type=float,
+        default=None,
+        help="Time budget of the training, it ends cleanly before the SLURM limit",
+    )
     parser.add_argument("--device", default="0", help="GPU index or 'cpu'")
     parser.add_argument("--project", type=Path, default=Path("runs"))
     parser.add_argument("--name", default=None, help="Default: <model>_<imgsz>")
@@ -57,7 +63,8 @@ def main() -> None:
         project=str(args.project.resolve()),
         name=name,
         exist_ok=True,
-        cache="ram",  # The dataset is small (~100 MB)
+        time=args.hours,  # None: train for the given epochs
+        cache=False,  # Read the images from disk, needs less RAM
         # Augmentation, same as notebooks/train_yolo_pose.ipynb
         fliplr=0.0,  # Never mirror (side of the road matters)
         hsv_h=0.0,  # Grayscale images, no hue/saturation

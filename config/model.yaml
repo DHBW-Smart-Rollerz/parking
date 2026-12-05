@@ -28,18 +28,29 @@ yolo_pose:
 # Minimum score of a detected parking spot [0, 1]
 score_threshold: 0.3
 
-# Bird's eye view of the parking package (perception/bev.py), computed from the
-# undistorted image. It covers a larger region than the view of camera_preprocessing.
+# Parking bird's eye view, an additional bird's eye view of camera_preprocessing
+# (RegionBirdseye). It covers a larger region than /camera/image/bev. x_range, y_range
+# and resolution define the conversion between px and mm and the topic of the image
+# (/camera/image/bev/x_<start>_<end>/y_<start>_<end>/r<resolution>, "-" -> "m",
+# here /camera/image/bev/x_m150_2000/y_m1200_1200/r3). camera_preprocessing has to
+# publish a view with the same values (bev_views in its config/ros_params.yaml).
 # Changing these values changes the images, the annotations and models of this view
 # have to be converted or recreated.
 parking_bev:
   x_range: [-150, 2000] # mm in driving direction (image up)
   y_range: [-1200, 1200] # mm to the left (image left)
   resolution: 3.0 # mm per px -> 800 x 717 px
+  # Homography nominal -> real vehicle frame (mm), corrects the
+  # calibration, fitted by tools/fit_ground_correction.py
+  ground_correction: [[0.810021845, -0.049071048, 88.576241514], [-0.0, 0.822226555, 0.0], [7.8656e-05, 0.000150195, 1.0]]
 
 # Corners closer than this to the black area of the bird's eye view (outside of the
 # camera's field of view) count as not visible, the parking spot is cut off. In px.
 visibility_border: 8
+# Corners closer than this to the image border (corner_visibility
+# keypoint_confidence) are not reliable: the spot is cut off by the image border, the
+# corner is no real corner. In px.
+image_border: 3
 
 # Geometry of a parking spot in mm (values of the real track, simulation see comments)
 parking_spot:

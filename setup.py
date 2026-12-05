@@ -35,6 +35,7 @@ setup(
     entry_points={
         "console_scripts": [
             f"parking_perception_node = {package_name}.parking_perception_node:main",
+            f"parking_maneuver_node = {package_name}.maneuver_node:main",
         ],
     },
 )

@@ -41,7 +41,7 @@ The prototype of the parking pipeline after the detection (rectangle fit, tracki
 - `parking/perception/parking_spot.py`: `ParkingSpot` with the corners in the vehicle frame (mm). `to_image()` projects them into the image, `to_global()` transforms them with the vehicle pose into the global frame.
 - `parking/perception/visualization.py`: Draws the spots into the debug image.
 
-- `parking/pipeline.py`: `ParkingPipeline` turns the detected spots into a target spot and a path (independent of ROS): `perception/geometry.py` (rectangle fit), `perception/tracker.py` (tracking), `planning/` (vehicle geometry, checks, path planning).
+- `parking/pipeline.py`: `ParkingPipeline` turns the detected spots into a target spot and a path (independent of ROS): `perception/geometry.py` (rectangle fit), `perception/kalman_tracker.py` (tracking with Kalman filters, `tracker.method: kalman`; the first tracker `ema` in `perception/tracker.py` is kept for comparisons), `planning/` (vehicle geometry, checks, path planning).
 
 The model path and the score threshold are defined in `config/model.yaml`, the parking spot and vehicle geometry, the tracking and the path planning in `config/planning.yaml`.
 
@@ -79,13 +79,36 @@ The parameters of the `parking_perception_node` are defined in `config/ros_param
 - **planning_config_path**: Path to the planning configuration (default: `"config/planning.yaml"`).
 - **use_pose**: Track the spots in the global frame of `pose_subscriber`, if a pose is received (default: `true`).
 - **frame_id**: Frame id of the published path and target pose (default: `"vehicle"`).
-- **view**: View of the detector, the model has to be trained on it (default: `"bev"`): `"bev"` (bird's eye view of camera_preprocessing, `image_subscriber: /camera/image/bev`), `"undistorted"` (`image_subscriber: /camera/image/undistorted`) or `"parking_bev"` (larger bird's eye view of this package, section `parking_bev` of `config/model.yaml`, computed in the node from `image_subscriber: /camera/image/undistorted`).
-- **image_subscriber**: Topic of the preprocessed camera image (default: `"/camera/image/bev"`, undistorted: `"/camera/image/undistorted"`).
+- **view**: View of the detector, the model has to be trained on it (default: `"bev"`): `"bev"` (bird's eye view of camera_preprocessing, `/camera/image/bev`), `"undistorted"` (`/camera/image/undistorted`) or `"parking_bev"` (larger bird's eye view, one of the additional bird's eye views of camera_preprocessing; its region is the section `parking_bev` of `config/model.yaml`, the topic is computed from it: `/camera/image/bev/x_m150_2000/y_m1200_1200/r3`; camera_preprocessing has to publish a view with the same values in `bev_views`).
+- **image_subscriber**: Topic of the preprocessed camera image (default: `""`: the topic of the view). Set it only to subscribe to another topic.
 - **pose_subscriber**: Topic of the vehicle pose (default: `"/pose_estimation/pose"`).
 - **debug_image_publisher**: Topic of the debug image (default: `"/parking/debug_image"`).
 - **path_publisher**: Path of the rear axle into the target spot as `nav_msgs/Path` in mm, empty without target (default: `"/parking/path"`).
 - **target_publisher**: Goal pose of the rear axle as `geometry_msgs/PoseStamped` (default: `"/parking/target_pose"`).
 - **segments_publisher**: Path as `std_msgs/Float32MultiArray` with `[length (mm), curvature (1/mm), direction (±1)]` per segment (default: `"/parking/path_segments"`).
+- **model_config_overrides**, **planning_config_overrides**: Files with values that replace those of the model and planning configuration, e.g. `config/sim/*_overrides.yaml` (default: `""`, none).
+- **calibration_file**, **camera_config_file**: Calibration and config of camera_preprocessing for the conversion px <-> mm, e.g. of the simulated camera (default: `""`, the calibration of camera_preprocessing).
+
+## Simulation
+
+`launch/parking_simulation.launch.py` tests the detection and the parking maneuver in the Gazebo simulation (package `simulation`). It starts the simulation with the parking test road (`models/roads/parking_road` of the simulation: free, occupied and blocked spots on both sides), camera_preprocessing with the calibration of the simulated camera, the pose_estimation, the `parking_perception_node` and the `parking_maneuver_node`:
+
+```bash
+ros2 launch parking parking_simulation.launch.py              # Gazebo GUI
+ros2 launch parking parking_simulation.launch.py gui:=false   # headless, faster
+/usr/bin/python3 /opt/ros/jazzy/lib/rqt_image_view/rqt_image_view   # topic /parking/debug_image
+```
+
+Start it from a normal terminal: in the terminal of VS Code (snap) the Gazebo GUI crashes (`symbol lookup error ... /snap/core20`).
+
+The `parking_maneuver_node` drives straight ahead until a path into a free spot is planned in several frames, stops, takes a path planned while standing still and drives it open loop: steering angle `atan(wheelbase * curvature)`, straight segments end after their length (integral of `/sensor/velocity`), arcs after their heading change (integral of the yaw rate of `/sensor/imu`), the vehicle steers standing still between segments. The state is published on `/parking/maneuver_state`.
+
+Notes:
+
+- The camera of the simulation has its own calibration in `config/sim/` (`tools/calibrate_sim_camera.py` renders the chessboards in the running simulation and writes it). The lens model of Gazebo is known exactly, the reprojection error on rendered chessboards is 0.3 px.
+- The detector was trained on real images. In the simulation it finds the spots, but the classes are less reliable (e.g. the free spot of `default_road` is classified as blocked).
+- With Gazebo, the bridge and the detector on the CPU, the simulation runs at about 30 % of real time and the detector at about 0.5 Hz. Therefore the vehicle searches with 0.15 m/s (`config/sim/model_overrides.yaml` limits the PyTorch threads).
+- The simulated vehicle understeers and the steering needs about 0.6 s for 35 deg. The vehicle ends in the spot within about 15 deg and 10 cm, a closed loop controller would be more precise.
 
 ## Structure
 

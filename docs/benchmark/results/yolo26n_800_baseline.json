@@ -1,0 +1,192 @@
+{
+  "name": "yolo26n_800_baseline",
+  "date": "2026-11-27T12:23:51+01:00",
+  "benchmark_version": 1,
+  "model": "/home/smartrollerz/smarty_workspace/src/parking/models/yolo_pose_parking_bev.pt",
+  "model_sha256": "d6e5345f8d0f",
+  "datasets": [
+    "BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43"
+  ],
+  "frames": 210,
+  "machine": "11th Gen Intel(R) Core(TM) i5-1145G7 @ 2.60GHz",
+  "commit": "215db13+dirty",
+  "score": 57.63950280368268,
+  "score_interval": [
+    49.68254116043351,
+    62.97547876622617
+  ],
+  "rating": "nicht gewertet",
+  "score_parts": [
+    {
+      "metric": "macro_f1",
+      "bad": 0.7,
+      "good": 1.0,
+      "weight": 30,
+      "value": 0.9344774947015843,
+      "normalized": 0.7815916490052809
+    },
+    {
+      "metric": "center_error_median",
+      "bad": 100,
+      "good": 0,
+      "weight": 10,
+      "value": 0.00852996137210428,
+      "normalized": 0.9999147003862789
+    },
+    {
+      "metric": "center_error_p90",
+      "bad": 300,
+      "good": 50,
+      "weight": 5,
+      "value": 26.653246811229945,
+      "normalized": 1.0
+    },
+    {
+      "metric": "yaw_error_median",
+      "bad": 10,
+      "good": 0,
+      "weight": 5,
+      "value": 0.001229882881853279,
+      "normalized": 0.9998770117118146
+    },
+    {
+      "metric": "valid_fit_rate",
+      "bad": 0.5,
+      "good": 1.0,
+      "weight": 5,
+      "value": 0.7048951048951049,
+      "normalized": 0.40979020979020975
+    },
+    {
+      "metric": "target_coverage",
+      "bad": 0.5,
+      "good": 1.0,
+      "weight": 15,
+      "value": 0.8087431693989071,
+      "normalized": 0.6174863387978142
+    },
+    {
+      "metric": "time_to_first_target_s",
+      "bad": 3.0,
+      "good": 0.5,
+      "weight": 5,
+      "value": 3.8333333333333335,
+      "normalized": 0.0
+    },
+    {
+      "metric": "target_switches_per_100",
+      "bad": 5,
+      "good": 0,
+      "weight": 5,
+      "value": 7.142857142857143,
+      "normalized": 0.0
+    },
+    {
+      "metric": "latency_p95_ms",
+      "bad": 100,
+      "good": 40,
+      "weight": 15,
+      "value": 169.88294219981978,
+      "normalized": 0.0
+    }
+  ],
+  "not_measured": [
+    "tracks_per_spot"
+  ],
+  "gates": {
+    "gates": [
+      {
+        "name": "G1 Sicherheit",
+        "metric": "wrong_target_rate",
+        "max": 0.0,
+        "value": 0.2159090909090909,
+        "state": "failed"
+      },
+      {
+        "name": "G2 Echtzeit",
+        "metric": "latency_p95_ms",
+        "max": 100.0,
+        "value": 169.88294219981978,
+        "state": "failed"
+      },
+      {
+        "name": "G3 Keine vergessene Klasse",
+        "metric": "min_class_recall",
+        "min": 0.7,
+        "value": 0.6181818181818182,
+        "state": "failed"
+      }
+    ],
+    "passed": false,
+    "complete": true
+  },
+  "metrics": {
+    "classes": {
+      "Parking_90_besetzt": {
+        "annotated": 125,
+        "detected": 120,
+        "precision": 1.0,
+        "recall": 0.96,
+        "f1": 0.9795918367346939
+      },
+      "Parking_90_free": {
+        "annotated": 267,
+        "detected": 300,
+        "precision": 0.89,
+        "recall": 1.0,
+        "f1": 0.9417989417989417
+      },
+      "Parking_90_gesperrt": {
+        "annotated": 55,
+        "detected": 43,
+        "precision": 0.7906976744186046,
+        "recall": 0.6181818181818182,
+        "f1": 0.693877551020408
+      },
+      "Parking_Parallel_Besetzt": {
+        "annotated": 59,
+        "detected": 60,
+        "precision": 0.9833333333333333,
+        "recall": 1.0,
+        "f1": 0.9915966386554621
+      },
+      "Parking_Parallel_Frei": {
+        "annotated": 107,
+        "detected": 107,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "Parking_Parallel_Gesperrt": {
+        "annotated": 85,
+        "detected": 85,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    "macro_f1": 0.9344774947015843,
+    "min_class_recall": 0.6181818181818182,
+    "precision": 0.9398601398601398,
+    "recall": 0.9627507163323782,
+    "corner_error_visible_median": 0.00890081956380133,
+    "corner_error_estimated_median": 0.0106750377457388,
+    "center_error_median": 0.00852996137210428,
+    "center_error_p90": 26.653246811229945,
+    "yaw_error_median": 0.001229882881853279,
+    "valid_fit_rate": 0.7048951048951049,
+    "pck_20mm": 0.9459711224965067,
+    "pck_50mm": 0.983698183511877,
+    "located_loose": 0.8086303939962477,
+    "located_strict": 0.7823639774859287,
+    "target_coverage": 0.8087431693989071,
+    "wrong_target_rate": 0.2159090909090909,
+    "wrong_target_frames": 19,
+    "verified_target_frames": 88,
+    "target_frames": 162,
+    "target_switches_per_100": 7.142857142857143,
+    "time_to_first_target_s": 3.8333333333333335,
+    "latency_median_ms": 109.33874199963611,
+    "latency_p95_ms": 169.88294219981978
+  }
+}

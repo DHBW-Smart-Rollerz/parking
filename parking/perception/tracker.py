@@ -1,8 +1,17 @@
 """Tracking of the detected parking spots over several frames.
 
-Single detections are noisy and the parking spot leaves the image during the
-maneuver. Every parking spot is therefore stored as a track in a fixed frame (the
-global frame of the pose_estimation, or the vehicle frame if no pose is available):
+Two trackers with the same interface, selected with tracker.method in
+config/planning.yaml (create_tracker):
+
+- "kalman": KalmanSpotTracker (perception.kalman_tracker), Kalman filters with
+  Mahalanobis gating and Hungarian assignment like the tracking package.
+- "ema": SpotTracker below, moving average and greedy nearest neighbor (first
+  version, kept for comparison).
+
+SpotTracker: single detections are noisy and the parking spot leaves the image
+during the maneuver. Every parking spot is therefore stored as a track in a fixed
+frame (the global frame of the pose_estimation, or the vehicle frame if no pose is
+available):
 
 - Prediction (optional): All parking spots are static, so in the frame of the
   tracker they all move with the same velocity (zero in the global frame, the
@@ -25,6 +34,9 @@ from itertools import count
 import numpy as np
 
 from parking.perception.geometry import Pose2D, RectangleFit
+from parking.perception.kalman_tracker import KalmanSpotTracker
+
+TRACKERS = ("kalman", "ema")
 
 
 @dataclass
@@ -38,6 +50,8 @@ class Measurement:
     valid: bool  # The geometry is reliable (enough corners visible, rectangular)
     visible_corners: int = 4  # Corners not cut off, only with 4 the size is measured
     reason: str = ""  # Why the geometry is not reliable
+    distance: float = 0.0  # Distance of the center to the camera (vehicle frame), mm
+    edge_fit: bool = False  # Perpendicular spot constructed from its two corners
 
 
 @dataclass
@@ -69,6 +83,21 @@ class Track:
     def vote_ratio(self) -> float:
         """Return the share of the votes for the current class."""
         return Counter(self.votes)[self.status] / len(self.votes)
+
+    @property
+    def status_probability(self) -> float:
+        """Return the share of the votes for the current class (as KalmanTrack)."""
+        return self.vote_ratio
+
+    @property
+    def hidden(self) -> bool:
+        """Return False, this tracker has no field of view (as KalmanTrack)."""
+        return False
+
+    @property
+    def position_uncertainty(self) -> float:
+        """Return 0, this tracker has no covariance (as KalmanTrack)."""
+        return 0.0
 
 
 class SpotTracker:
@@ -106,6 +135,7 @@ class SpotTracker:
         self.predict_motion = predict_motion
         self.tracks: list[Track] = []
         self.motion = Pose2D()  # Common motion of all spots per frame
+        self.min_status_probability = 0.0  # The planner accepts any vote share
         self._ids = count()
 
     def reset(self) -> None:
@@ -117,11 +147,15 @@ class SpotTracker:
         """Return whether the track was detected often enough."""
         return track.hits >= self.min_hits and track.valid_hits >= self.min_valid_hits
 
-    def update(self, measurements: list[Measurement]) -> list[Track]:
+    def update(
+        self, measurements: list[Measurement], **_context: object
+    ) -> list[Track]:
         """Update the tracks with the measurements of a new frame.
 
         Args:
             measurements: Detected parking spots in the frame of the tracker.
+            _context: Time step, vehicle pose and field of view of the
+                KalmanSpotTracker, not used here (one frame = one step).
 
         Returns:
             All current tracks.
@@ -148,7 +182,7 @@ class SpotTracker:
             used_measurements.add(i)
             used_tracks.add(j)
             track, measurement = self.tracks[j], measurements[i]
-            if measurement.valid and track.valid_hits > 0:
+            if measurement.valid:
                 moved.append((previous[track.id], measurement.fit.pose.position))
             self._update_track(track, measurement)
 
@@ -160,8 +194,12 @@ class SpotTracker:
                 track.misses += 1
         self.tracks = [t for t in self.tracks if t.misses <= self.max_misses]
 
+        # A measurement with unreliable geometry (e.g. cut off, fitted from two
+        # corners) only votes for the class of an existing track. As a new track its
+        # possibly wrong pose would stay for max_misses frames and could take over
+        # the detections of the real spot.
         for i, measurement in enumerate(measurements):
-            if i not in used_measurements:
+            if i not in used_measurements and measurement.valid:
                 self.tracks.append(self._new_track(measurement))
         return self.tracks
 
@@ -196,7 +234,7 @@ class SpotTracker:
             length=fit.measured_length,
             width=fit.measured_width,
             votes=deque([measurement.status], maxlen=self.vote_window),
-            valid_hits=int(measurement.valid),
+            valid_hits=1,
         )
         track.scores.append(measurement.score)
         return track
@@ -209,12 +247,11 @@ class SpotTracker:
         track.scores.append(measurement.score)
 
         # Unreliable geometry (e.g. cut off at the image border) only counts for the
-        # class, as long as the track already has a reliable pose
-        if not measurement.valid and track.valid_hits > 0:
+        # class, every track starts with a reliable pose
+        if not measurement.valid:
             return
-        # The first reliable measurement replaces the unreliable pose completely
-        alpha = 1.0 if measurement.valid and track.valid_hits == 0 else self.smoothing
-        track.valid_hits += int(measurement.valid)
+        alpha = self.smoothing
+        track.valid_hits += 1
 
         fit = measurement.fit
         position = (1 - alpha) * track.pose.position + alpha * fit.pose.position
@@ -229,3 +266,23 @@ class SpotTracker:
         )
         track.length = (1 - alpha) * track.length + alpha * fit.measured_length
         track.width = (1 - alpha) * track.width + alpha * fit.measured_width
+
+
+def create_tracker(config: dict) -> KalmanSpotTracker | SpotTracker:
+    """Create the tracker selected in the tracker section of config/planning.yaml.
+
+    Args:
+        config: Section "tracker" with "method" and one subsection per method.
+
+    Returns:
+        The tracker.
+
+    Raises:
+        ValueError: If the method is unknown.
+    """
+    method = config.get("method", "kalman")
+    if method == "kalman":
+        return KalmanSpotTracker(**config.get("kalman", {}))
+    if method == "ema":
+        return SpotTracker(**config.get("ema", {}))
+    raise ValueError(f"Unknown tracker method '{method}', expected one of {TRACKERS}")

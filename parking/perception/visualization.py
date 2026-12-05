@@ -86,7 +86,9 @@ def draw_parking(
     """Draws the tracked parking spots, the target and the planned path.
 
     - Thin gray: detection with unreliable geometry (e.g. cut off), with the reason
-    - Green/red/orange: tracked spot (free/occupied/blocked), thick if confirmed
+    - Green/red/orange: tracked spot (free/occupied/blocked), thick if confirmed,
+      label: id, status, its probability, position uncertainty (Kalman tracker) and
+      "hidden" if the spot is not completely in view (kept without detections)
     - Light blue: vehicle outline now and in the goal pose of the target
     - Yellow/magenta: planned path forward/backward, white dots are cusps
 
@@ -103,9 +105,10 @@ def draw_parking(
 
     def to_image(points: np.ndarray) -> np.ndarray | None:
         pixels = view.world_to_image(points)
-        if pixels is None:
-            return None  # Camera not calibrated
-        return pixels.round().astype(np.int32)
+        if pixels is None or not np.isfinite(pixels).all():
+            return None  # Camera not calibrated or invalid points
+        # Far outside of the image (cv2 needs int32 coordinates)
+        return np.clip(pixels, -1e5, 1e5).round().astype(np.int32)
 
     def polygon(points: np.ndarray, color: tuple, thickness: int) -> None:
         pixels = to_image(points)
@@ -131,7 +134,11 @@ def draw_parking(
         color = STATUS_COLORS.get(track.status, INVALID_COLOR)
         confirmed = not candidate.reason.startswith("unconfirmed")
         polygon(candidate.corners, color, 2 if confirmed else 1)
-        label = f"#{track.id} {track.status} {track.score:.2f}"
+        label = f"#{track.id} {track.status} {track.status_probability:.2f}"
+        if track.position_uncertainty > 0:
+            label += f" s{track.position_uncertainty:.0f}"
+        if track.hidden:
+            label += " hidden"
         text(candidate.corners, label, color)
         if candidate.reason and confirmed and track.status == "free":
             text(candidate.corners - [80, 0], candidate.reason[:40], color)
@@ -151,7 +158,12 @@ def draw_parking(
         )
     else:
         status = "no target"
-    for row, line in enumerate([status, f"tracking: {result.frame} frame"]):
+    hidden = sum(candidate.track.hidden for candidate in result.candidates)
+    tracking = (
+        f"tracking: {result.frame} frame, {len(result.candidates)} spots "
+        f"({hidden} hidden)"
+    )
+    for row, line in enumerate([status, tracking]):
         cv2.putText(debug_image, line, (5, 15 + 17 * row), FONT, 0.45, TEXT_COLOR, 1)
     return debug_image
 

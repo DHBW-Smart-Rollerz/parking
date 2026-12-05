@@ -2,7 +2,8 @@
 
 For every tracked parking spot it is checked whether the vehicle can park in it:
 
-1. Class: The parking spot must be free (majority vote over several frames).
+1. Class: The parking spot must be free, with at least the probability
+   min_status_probability of the tracker (votes over several frames).
 2. Footprint: The vehicle outline plus a safety margin, placed in the goal pose, must
    lie completely inside the measured parking spot.
 3. Parallel spots: The length must be at least L_min for a single maneuver.
@@ -35,6 +36,7 @@ from parking.planning.planner import (
 )
 
 if TYPE_CHECKING:
+    from parking.perception.kalman_tracker import KalmanSpotTracker, KalmanTrack
     from parking.perception.tracker import SpotTracker, Track
     from parking.planning.vehicle import VehicleGeometry
 
@@ -47,7 +49,7 @@ DIRECTIONS = {"forward": FORWARD, "backward": BACKWARD}
 class ParkingCandidate:
     """A tracked parking spot with the result of the checks (vehicle frame)."""
 
-    track: Track
+    track: Track | KalmanTrack
     spot: Pose2D  # Center and direction of the long side
     corners: np.ndarray  # Measured outline with shape (4, 2), counterclockwise
     goal: Pose2D | None = None  # Goal pose of the rear axle center
@@ -66,7 +68,10 @@ class ParkingPlanner:
     """Checks the tracked parking spots and plans the path into the best one."""
 
     def __init__(
-        self, vehicle: VehicleGeometry, tracker: SpotTracker, config: dict
+        self,
+        vehicle: VehicleGeometry,
+        tracker: SpotTracker | KalmanSpotTracker,
+        config: dict,
     ) -> None:
         """Initialize the ParkingPlanner.
 
@@ -86,7 +91,9 @@ class ParkingPlanner:
         self.preferred_kind = config.get("preferred_kind", "any")
         self.target_id: int | None = None  # Track id of the last target
 
-    def evaluate(self, track: Track, track_to_vehicle: Pose2D) -> ParkingCandidate:
+    def evaluate(
+        self, track: Track | KalmanTrack, track_to_vehicle: Pose2D
+    ) -> ParkingCandidate:
         """Check a tracked parking spot and plan the path into it.
 
         Args:
@@ -111,6 +118,12 @@ class ParkingPlanner:
             return candidate
         if track.status != "free":
             candidate.reason = track.status
+            return candidate
+        if track.status_probability < self.tracker.min_status_probability:
+            candidate.reason = (
+                f"status uncertain (free {track.status_probability:.2f} < "
+                f"{self.tracker.min_status_probability:.2f})"
+            )
             return candidate
 
         start = Pose2D(self.vehicle.rear_axle_x, 0.0, 0.0)

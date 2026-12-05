@@ -30,11 +30,10 @@ from camera_preprocessing.transformation.coordinate_transform import (
     CoordinateTransform,
 )
 from camera_preprocessing.transformation.distortion import Distortion
+from camera_preprocessing.transformation.region_birdseye import RegionBirdseye
 from cv_bridge import CvBridge
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
-
-from parking.perception.bev import ParkingBirdseye
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 TARGET_BRIGHTNESS = 50  # Same value as in the camera_preprocessing node
@@ -71,7 +70,7 @@ def main() -> None:
     if args.view == "parking_bev":
         with (PACKAGE_DIR / "config" / "model.yaml").open() as file:
             config = yaml.safe_load(file)["parking_bev"]
-        parking_birdseye = ParkingBirdseye.from_config(
+        parking_birdseye = RegionBirdseye.from_config(
             CoordinateTransform(calib=calibration), config
         )
     bridge = CvBridge()

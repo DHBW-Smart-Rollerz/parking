@@ -31,8 +31,7 @@ from camera_preprocessing.transformation.calibration import Calibration
 from camera_preprocessing.transformation.coordinate_transform import (
     CoordinateTransform,
 )
-
-from parking.perception.bev import ParkingBirdseye
+from camera_preprocessing.transformation.region_birdseye import RegionBirdseye
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 # Distance in px to the border or the black area of the old image, below which a
@@ -51,7 +50,7 @@ def main() -> None:
     calibration.setup()
     transform = CoordinateTransform(calib=calibration)
     with (PACKAGE_DIR / "config" / "model.yaml").open() as file:
-        birdseye = ParkingBirdseye.from_config(
+        birdseye = RegionBirdseye.from_config(
             transform, yaml.safe_load(file)["parking_bev"]
         )
 
@@ -70,7 +69,7 @@ def main() -> None:
                 dtype=float,
             )
             world = transform.bird_to_world(points)[:, :2].astype(float)
-            new_points = birdseye.world_to_pixel(world)
+            new_points = birdseye.nominal_to_pixel(world)
             polygon.set("points", ";".join(f"{x:.2f},{y:.2f}" for x, y in new_points))
             spots += 1
             if not all_inside(points, valid_area):

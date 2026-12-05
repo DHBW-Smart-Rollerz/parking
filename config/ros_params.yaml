@@ -7,13 +7,13 @@ parking_perception_node:
     planning_config_path: "config/planning.yaml"
 
     # View of the detector, the model has to be trained on the same view:
-    #   "bev":         bird's eye view of camera_preprocessing
-    #                  -> image_subscriber: "/camera/image/bev"
-    #   "undistorted": undistorted camera image
-    #                  -> image_subscriber: "/camera/image/undistorted"
-    #   "parking_bev": larger bird's eye view of this package (parking_bev in
-    #                  config/model.yaml), computed from the undistorted image
-    #                  -> image_subscriber: "/camera/image/undistorted"
+    #   "bev":         bird's eye view of camera_preprocessing (/camera/image/bev)
+    #   "undistorted": undistorted camera image (/camera/image/undistorted)
+    #   "parking_bev": larger bird's eye view for parking, one of the additional
+    #                  bird's eye views of camera_preprocessing (bev_views in its
+    #                  config/ros_params.yaml). The region is the section parking_bev
+    #                  of config/model.yaml, the topic is computed from it:
+    #                  /camera/image/bev/x_m150_2000/y_m1200_1200/r3
     view: "parking_bev"
 
     # true: track the spots in the global frame of pose_subscriber (if received),
@@ -24,8 +24,9 @@ parking_perception_node:
     # camera_preprocessing, rear axle pose at x = vehicle.rear_axle_x, positions in mm)
     frame_id: "vehicle"
 
-    # Subscriber topics (image_subscriber must match the view, see above)
-    image_subscriber: "/camera/image/undistorted"
+    # Subscriber topics. image_subscriber "": topic of the view (see above), set it
+    # only to subscribe to another topic (e.g. a remapped rosbag)
+    image_subscriber: ""
     pose_subscriber: "/pose_estimation/pose"
 
     # Publisher topics

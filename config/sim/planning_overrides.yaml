@@ -1,0 +1,6 @@
+# Values of config/planning.yaml that differ in the Gazebo simulation
+# (launch/parking_simulation.launch.py, parameter planning_config_overrides).
+vehicle:
+  # The vehicle frame of the simulation is the model frame of smarty (model.sdf),
+  # the rear wheels are at x = -0.115 m
+  rear_axle_x: -115

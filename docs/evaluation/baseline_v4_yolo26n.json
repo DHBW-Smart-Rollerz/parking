@@ -1,0 +1,139 @@
+{
+  "images": 210,
+  "detection": {
+    "Parking_90_besetzt": {
+      "annotated": 125,
+      "detected": 120,
+      "found": 1.0,
+      "recall": 0.96,
+      "precision": 1.0
+    },
+    "Parking_90_free": {
+      "annotated": 267,
+      "detected": 300,
+      "found": 1.0,
+      "recall": 1.0,
+      "precision": 0.89
+    },
+    "Parking_90_gesperrt": {
+      "annotated": 55,
+      "detected": 43,
+      "found": 0.9818181818181818,
+      "recall": 0.6181818181818182,
+      "precision": 0.7906976744186046
+    },
+    "Parking_Parallel_Besetzt": {
+      "annotated": 59,
+      "detected": 60,
+      "found": 1.0,
+      "recall": 1.0,
+      "precision": 0.9833333333333333
+    },
+    "Parking_Parallel_Frei": {
+      "annotated": 107,
+      "detected": 107,
+      "found": 1.0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "Parking_Parallel_Gesperrt": {
+      "annotated": 85,
+      "detected": 85,
+      "found": 1.0,
+      "recall": 1.0,
+      "precision": 1.0
+    }
+  },
+  "total": {
+    "annotated": 698,
+    "detected": 715,
+    "found": 0.998567335243553,
+    "recall": 0.9627507163323782,
+    "precision": 0.9398601398601398
+  },
+  "by_visibility": {
+    "full": {
+      "annotated": 158,
+      "found": 1.0,
+      "recall": 1.0
+    },
+    "partial": {
+      "annotated": 540,
+      "found": 0.9981481481481481,
+      "recall": 0.9518518518518518
+    }
+  },
+  "corner_error_mm": {
+    "visible": {
+      "n": 1828,
+      "mean": 3.9805171897412293,
+      "median": 0.012520503417004131,
+      "p90": 0.019197607099068714
+    },
+    "estimated": {
+      "n": 319,
+      "mean": 10.09800261875794,
+      "median": 0.013126806918246744,
+      "p90": 35.117051801600006
+    }
+  },
+  "corner_error_px": {
+    "visible": {
+      "n": 1828,
+      "mean": 1.3268390632470763,
+      "median": 0.0041735011390049825,
+      "p90": 0.0063992023663567215
+    },
+    "estimated": {
+      "n": 319,
+      "mean": 3.36600087291931,
+      "median": 0.004375602306082248,
+      "p90": 11.705683933866679
+    }
+  },
+  "corners_unchanged": {
+    "visible": 0.9168490153172867,
+    "estimated": 0.8213166144200627
+  },
+  "rectangle_fit": {
+    "parallel": {
+      "valid_detections": 0.46825396825396826,
+      "valid_annotations": 0.5378486055776892,
+      "center_error_mm": {
+        "n": 113,
+        "mean": 4.471045421853842,
+        "median": 1.6244763195987681,
+        "p90": 12.529504152438763
+      },
+      "yaw_error_deg": {
+        "n": 113,
+        "mean": 0.12510297492320588,
+        "median": 0.013397476625987587,
+        "p90": 0.157030414796491
+      }
+    },
+    "perpendicular": {
+      "valid_detections": 0.7775377969762419,
+      "valid_annotations": 0.7583892617449665,
+      "center_error_mm": {
+        "n": 330,
+        "mean": 129.78037413203853,
+        "median": 0.017579138866568728,
+        "p90": 514.0077462276881
+      },
+      "yaw_error_deg": {
+        "n": 330,
+        "mean": 18.24810853863644,
+        "median": 0.0014554526769258924,
+        "p90": 87.8428074105693
+      }
+    }
+  },
+  "ultralytics": {
+    "box_mAP50": 0.9429712589734794,
+    "box_mAP50-95": 0.8035738290778585,
+    "pose_mAP50": 0.9387139531478575,
+    "pose_mAP50-95": 0.9363347390663844
+  },
+  "model": "/home/smartrollerz/smarty_workspace/src/parking/models/yolo_pose_parking_bev.pt"
+}

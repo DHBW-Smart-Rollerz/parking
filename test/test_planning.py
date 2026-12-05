@@ -8,6 +8,7 @@ from parking.perception.geometry import (
     Pose2D,
     fit_rectangle,
     min_distance_to_edges,
+    rectangle_from_edge,
     rectangle_template,
 )
 from parking.perception.parking_spot import ParkingSpot
@@ -221,6 +222,16 @@ def test_target_hysteresis():
     assert result.target.track.id == target_id
 
 
+def test_tracker_creates_no_track_from_unreliable_geometry():
+    tracker = SpotTracker()
+    assert tracker.update([measurement(1000, -350, valid=False)]) == []
+    # Next to an existing track, it only votes for the class
+    tracker.update([measurement(1000, -350)])
+    tracks = tracker.update([measurement(1600, -350, valid=False)])
+    assert len(tracks) == 1
+    assert tracks[0].pose.x == pytest.approx(1000)
+
+
 def test_tracker_deletes_lost_tracks():
     tracker = SpotTracker(max_misses=2)
     tracker.update([measurement(1000, -350)])
@@ -292,3 +303,153 @@ def test_pipeline_tracks_in_global_frame():
     assert result.target is not None
     goal_global = vehicle.compose(result.target.goal)
     assert goal_global.x == pytest.approx(spot_global.x, abs=1)
+
+
+# --- Perpendicular spot from its opening (two corners at the road) ----------------
+
+
+def perpendicular_spot_corners(center_x=900, opening_y=600):
+    # 90 deg spot on the left: opening (350 mm) at y = opening_y, 500 mm deep to the
+    # left; corners counterclockwise, 0 and 1 at the road
+    return np.array(
+        [
+            [center_x + 175, opening_y],
+            [center_x + 175, opening_y + 500],
+            [center_x - 175, opening_y + 500],
+            [center_x - 175, opening_y],
+        ],
+        dtype=float,
+    )[[3, 0, 1, 2]]  # start at the road: road-right, road-left, outer-left, outer-right
+
+
+def test_rectangle_from_edge_extends_toward_the_given_point():
+    fit = rectangle_from_edge(
+        np.array([725.0, 600.0]), np.array([1075.0, 600.0]), 500, np.array([900, 2e3])
+    )
+    assert fit.pose.x == pytest.approx(900)
+    assert fit.pose.y == pytest.approx(850)
+    # The long side (depth) points away from the road, along y
+    assert math.cos(fit.pose.yaw) == pytest.approx(0, abs=1e-9)
+    assert fit.measured_width == pytest.approx(350)
+
+
+def test_pipeline_two_corner_fit_for_perpendicular_spots():
+    pipeline = ParkingPipeline.from_file(CONFIG)
+    corners = perpendicular_spot_corners()
+    corners[2:] += [[300, 900], [-400, 700]]  # outer corners guessed far off
+    visible = np.array([True, True, False, False])
+    measurement = pipeline.measure(
+        ParkingSpot(corners, 0.9, "Parking_90_free", visible=visible)
+    )
+    assert measurement.valid
+    assert measurement.fit.pose.x == pytest.approx(900)
+    assert measurement.fit.pose.y == pytest.approx(850)
+
+
+def test_pipeline_two_corner_fit_extends_to_the_guessed_corners():
+    # The vehicle stands in a 90 deg spot facing the wall: of the neighboring spot
+    # only the two back corners at the wall (in front of the vehicle) are visible,
+    # the detector guesses the corners at the road behind them. The spot must not
+    # be completed away from the vehicle (into the wall).
+    pipeline = ParkingPipeline.from_file(CONFIG)
+    corners = np.array([[400, 175], [400, 525], [-100, 525], [-100, 175]], float)
+    corners[2:] += [[-80, 40], [-60, -30]]  # guessed corners, imprecise
+    visible = np.array([True, True, False, False])
+    measurement = pipeline.measure(
+        ParkingSpot(corners, 0.9, "Parking_90_free", visible=visible)
+    )
+    assert measurement.valid
+    assert measurement.fit.pose.x == pytest.approx(150)
+    assert measurement.fit.pose.y == pytest.approx(350)
+
+
+def test_pipeline_two_corner_fit_needs_the_side_of_the_guessed_corners():
+    pipeline = ParkingPipeline.from_file(CONFIG)
+    corners = perpendicular_spot_corners()
+    corners[2:] = corners[1::-1] + np.array([0, 30])  # guessed on the edge
+    visible = np.array([True, True, False, False])
+    measurement = pipeline.measure(
+        ParkingSpot(corners, 0.9, "Parking_90_free", visible=visible)
+    )
+    assert not measurement.valid
+
+
+@pytest.mark.parametrize("visible_edge", [300, 450, 550, 650])
+def test_fit_rectangle_two_corners_keeps_the_side_of_the_guessed_corners(
+    visible_edge,
+):
+    # Parallel spot on the right, only the short side at the back is visible. The
+    # bird's eye view enlarges it, it must not be fitted to the long side of the
+    # template (rectangle turned by 90 deg into the road).
+    corners = np.array(
+        [
+            [600, -600],
+            [600, -600 - visible_edge],
+            [1300, -600 - visible_edge],
+            [1300, -600],
+        ],
+        dtype=float,
+    )
+    fit = fit_rectangle(corners, 700, 300, visible=np.array([True, True, False, False]))
+    assert math.cos(fit.pose.yaw) == pytest.approx(1, abs=0.01)
+    assert fit.pose.x > 800  # extends forward to the guessed corners
+
+
+def test_pipeline_two_corner_fit_scales_the_depth_with_the_opening():
+    # The current bird's eye view enlarges the side regions: an opening of 525 mm
+    # (1.5 x 350) gives a depth of 750 mm (1.5 x 500)
+    pipeline = ParkingPipeline.from_file(CONFIG)
+    corners = perpendicular_spot_corners()
+    corners[0] = [900 - 262.5, 600]
+    corners[1] = [900 + 262.5, 600]
+    visible = np.array([True, True, False, False])
+    measurement = pipeline.measure(
+        ParkingSpot(corners, 0.9, "Parking_90_free", visible=visible)
+    )
+    assert measurement.valid
+    assert measurement.fit.measured_width == pytest.approx(525)
+    assert measurement.fit.measured_length == pytest.approx(750)
+    assert measurement.fit.pose.y == pytest.approx(600 + 375)
+
+
+def test_pipeline_two_corner_fit_needs_a_plausible_opening():
+    pipeline = ParkingPipeline.from_file(CONFIG)
+    corners = perpendicular_spot_corners()
+    wide = corners.copy()
+    wide[1] = [900 + 900, 600]  # opening 1075 mm, more than 2 x 350
+    for spot_corners, visible, label in (
+        (corners, [True, False, True, False], "Parking_90_free"),  # diagonal corners
+        (corners, [True, True, False, False], "Parking_Parallel_Frei"),  # parallel
+        (wide, [True, True, False, False], "Parking_90_free"),  # implausible opening
+    ):
+        measurement = pipeline.measure(
+            ParkingSpot(spot_corners, 0.9, label, visible=np.array(visible))
+        )
+        assert not measurement.valid
+        assert measurement.reason.startswith("cut off")
+
+
+# --- Config ---------------------------------------------------------------------
+
+
+def test_config_overrides_are_merged(tmp_path):
+    from parking.config import load_config  # noqa: PLC0415
+
+    base = tmp_path / "base.yaml"
+    base.write_text("a: 1\nsection: {x: 1, y: 2}\n")
+    overrides = tmp_path / "overrides.yaml"
+    overrides.write_text("section: {y: 3}\nb: [1, 2]\n")
+    assert load_config(base, overrides) == {
+        "a": 1,
+        "section": {"x": 1, "y": 3},
+        "b": [1, 2],
+    }
+    assert load_config(base, "") == {"a": 1, "section": {"x": 1, "y": 2}}
+
+
+def test_sim_planning_overrides_load():
+    from parking.config import load_config  # noqa: PLC0415
+
+    config = load_config(CONFIG, CONFIG.parent / "sim" / "planning_overrides.yaml")
+    pipeline = ParkingPipeline(config)
+    assert pipeline.vehicle.rear_axle_x == -115
