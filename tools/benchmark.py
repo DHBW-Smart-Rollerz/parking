@@ -79,6 +79,12 @@ def main() -> None:  # noqa: PLR0915 - linear script
     parser.add_argument("--max-images", type=int, default=0, help="0: all")
     parser.add_argument("--out", type=Path, default=PACKAGE_DIR / "docs" / "benchmark")
     args = parser.parse_args()
+    for dataset in args.datasets:
+        if not any(dataset.glob("annotations*.xml")):
+            parser.error(
+                f"no annotations*.xml in {dataset.resolve()} "
+                f"({'folder exists' if dataset.is_dir() else 'folder not found'})"
+            )
 
     config = yaml.safe_load((PACKAGE_DIR / args.benchmark_config).read_text())
     planning = yaml.safe_load((PACKAGE_DIR / args.planning_config).read_text())
