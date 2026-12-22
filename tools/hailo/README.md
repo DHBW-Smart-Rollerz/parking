@@ -24,17 +24,43 @@ PYTHONPATH= ~/hailo_dfc/bin/python3 tools/hailo/compile_hef.py \
 ```
 
 This writes `models/<model>.hef` and `models/<model>_hailo_decode.onnx`. On the
-laptop CPU it takes about 40 minutes (optimization level 1, 128 calibration images).
-`--decode-only` writes only the decoding model and needs no compiler.
+laptop CPU it takes about 40 minutes (optimization level 1). `--decode-only` writes
+only the decoding model and needs no compiler, `--no-compile` stops after the
+quantization, `--from-har` compiles an already quantized HAR.
+
+### Keypoint precision
+
+In plain INT8 the corners are twice as inaccurate as in FP32 (test drive, emulated
+and measured on the NUC), detection is unchanged. 16 bit for the keypoint output
+convolutions alone does not help, 16 bit for the whole keypoint branch
+(`--kpt-16bit branch`, the default: 3 convolutions per scale) does:
+
+| Variant (emulation) | Corner error visible | Corners < 20 mm | Centre error | Macro-F1 | Min. class recall |
+| --- | --- | --- | --- | --- | --- |
+| FP32 (OpenVINO, CPU) | 10.1 mm | 73 % | 10.1 mm | 0.943 | 70.9 % |
+| INT8 (`<model>.hef`) | 22.1 mm | 42 % | 12.3 mm | 0.942 | 70.9 % |
+| 16 bit keypoint outputs | 21.6 mm | 44 % | 11.8 mm | 0.941 | 72.7 % |
+| 16 bit keypoint branch (`<model>_kpt16.hef`) | 11.8 mm | 70 % | 10.1 mm | 0.934 | 67.3 % |
+
+The SNR the compiler prints for the keypoint outputs (about 15 dB) hardly changes
+between these variants and is no guide here.
+
+### Emulation without the chip
+
+`tools/hailo/emulate_har.py` runs the bit-exact emulation of a quantized HAR on the
+test drive and then `tools/benchmark.py` with these outputs (accuracy only), see its
+docstring. The emulated INT8 model matches the NUC run (corner error 22.1 vs.
+21.4 mm). One variant takes about 10 minutes instead of compiling and measuring on
+the NUC.
 
 ## Run on the NUC
 
 ```bash
-hailortcli benchmark models/yolo_pose_parking_bev_2026-12-20.hef  # network only
+hailortcli benchmark src/parking/models/yolo_pose_parking_bev_2026-12-20_kpt16.hef  # network only
 YOLO_AUTOINSTALL=false python3 src/parking/tools/benchmark.py \
     src/parking/data/BEV_PARKING_calib_2026-10-28/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43 \
-    --model src/parking/models/yolo_pose_parking_bev_2026-12-20.hef \
-    --name nuc_hailo8_2026-12-20
+    --model src/parking/models/yolo_pose_parking_bev_2026-12-20_kpt16.hef \
+    --name nuc_hailo8_kpt16_2026-12-20
 ```
 
 The benchmark needs `hailort` (Python package `hailo_platform`) in the same Python.

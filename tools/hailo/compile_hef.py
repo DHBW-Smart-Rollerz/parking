@@ -91,6 +91,33 @@ def letterbox(image: np.ndarray, height: int, width: int) -> np.ndarray:
     )
 
 
+# ONNX name parts and number of the keypoint layers (3 scales)
+KPT_LAYERS = {"output": (("/cv4_kpts.",), 3), "branch": (("/cv4_kpts.", "/cv4."), 9)}
+
+
+def keypoint_layers(layers: dict, part: str) -> list[str]:
+    """Returns the Hailo layer names of the keypoint head.
+
+    Args:
+        layers (dict): layers of the parsed model (ClientRunner.get_hn_dict)
+        part (str): "output" (3 output convolutions) or "branch" (the 3
+            convolutions per scale of the keypoint branch)
+
+    Returns:
+        list[str]: layer names without the network prefix, e.g. conv64
+    """
+    keys, count = KPT_LAYERS[part]
+    names = [
+        name.split("/")[-1]
+        for name, layer in layers.items()
+        if layer["type"] == "conv"
+        and any(key in n for key in keys for n in layer.get("original_names", []))
+    ]
+    if len(names) != count:
+        raise ValueError(f"unexpected keypoint layers for {part}: {names}")
+    return names
+
+
 def calibration_set(
     folder: Path, height: int, width: int, count: int, seed: int
 ) -> np.ndarray:
@@ -122,6 +149,13 @@ def calibration_set(
     return data
 
 
+def compile_hef(runner: object, hef_path: Path, har_path: Path) -> None:
+    """Compiles the quantized model and writes the HEF and the compiled HAR."""
+    hef_path.write_bytes(runner.compile())
+    runner.save_har(str(har_path))
+    print(f"HEF written to {hef_path}")
+
+
 def main() -> None:
     """Parses, quantizes and compiles the model."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -135,6 +169,22 @@ def main() -> None:
         default=1,
         help="0-4; 2 and higher fine-tune and are slow without GPU",
     )
+    parser.add_argument(
+        "--kpt-16bit",
+        choices=("none", "output", "branch"),
+        default="branch",
+        help="Keypoint layers computed in 16 bit (none: corner error doubled)",
+    )
+    parser.add_argument(
+        "--no-compile",
+        action="store_true",
+        help="Stop after the quantization (for tools/hailo/emulate_har.py)",
+    )
+    parser.add_argument(
+        "--from-har",
+        type=Path,
+        help="Compile an already quantized HAR (skips parsing and quantization)",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, help="HEF path (default: next to the ONNX)")
     parser.add_argument(
@@ -143,9 +193,9 @@ def main() -> None:
     args = parser.parse_args()
 
     name = args.onnx.stem
-    work = Path(__file__).resolve().parents[2] / "runs" / "hailo" / name
-    work.mkdir(parents=True, exist_ok=True)
     hef_path = args.out or args.onnx.with_suffix(".hef")
+    work = Path(__file__).resolve().parents[2] / "runs" / "hailo" / hef_path.stem
+    work.mkdir(parents=True, exist_ok=True)
     export_decode(args.onnx, decode_path(hef_path))
     if args.decode_only:
         return
@@ -160,6 +210,11 @@ def main() -> None:
     _, _, height, width = shape
     print(f"input {shape}, end nodes {len(END_NODES)}")
 
+    if args.from_har:
+        runner = ClientRunner(har=str(args.from_har), hw_arch=args.hw_arch)
+        compile_hef(runner, hef_path, work / f"{name}_compiled.har")
+        return
+
     runner = ClientRunner(hw_arch=args.hw_arch)
     runner.translate_onnx_model(
         str(args.onnx),
@@ -171,22 +226,28 @@ def main() -> None:
     runner.save_har(str(work / f"{name}_parsed.har"))
 
     # Normalization (/255) runs on the chip, the HEF takes RGB uint8 images
-    runner.load_model_script(
+    script = (
         "normalization1 = normalization([0.0, 0.0, 0.0], [255.0, 255.0, 255.0])\n"
         f"model_optimization_flavor(optimization_level={args.optimization_level}, "
         "compression_level=0)\n"
     )
+    if args.kpt_16bit != "none":
+        # In INT8 the keypoint outputs have an SNR of only 13-15 dB (box and class
+        # outputs 18-29 dB): the corner error doubles. 16 bit only for these layers.
+        layers = keypoint_layers(runner.get_hn_dict()["layers"], args.kpt_16bit)
+        script += f"quantization_param([{', '.join(layers)}], precision_mode=a16_w16)\n"
+    print(script)
+    runner.load_model_script(script)
     calib = calibration_set(
         args.calib_images, height, width, args.calib_size, args.seed
     )
     print(f"calibration set {calib.shape}")
     runner.optimize(calib)
     runner.save_har(str(work / f"{name}_quantized.har"))
+    if args.no_compile:
+        return
 
-    hef = runner.compile()
-    hef_path.write_bytes(hef)
-    runner.save_har(str(work / f"{name}_compiled.har"))
-    print(f"HEF written to {hef_path}")
+    compile_hef(runner, hef_path, work / f"{name}_compiled.har")
 
 
 if __name__ == "__main__":
