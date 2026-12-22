@@ -5,11 +5,12 @@ The detector runs on one of three views, selected with the ROS parameter "view":
 - bev:         bird's eye view of camera_preprocessing (/camera/image/bev)
 - undistorted: undistorted camera image (/camera/image/undistorted)
 - parking_bev: larger bird's eye view for parking, one of the additional bird's eye
-               views of camera_preprocessing (RegionBirdseye). Its region (x_range,
-               y_range, resolution) is the section parking_bev of config/model.yaml,
-               the topic is computed from it (bev_topic_name), e.g.
-               /camera/image/bev/x_m150_2000/y_m1200_1200/r3. camera_preprocessing
-               has to publish a view with the same values.
+               views of camera_preprocessing (RegionBirdseye). Its name (bev_view)
+               and region (x_range, y_range, resolution) are the section
+               parking_bev of config/model.yaml, the topic is computed from the name
+               (bev_topic_name): bev_view "wide" -> /camera/image/bev_wide.
+               camera_preprocessing has to publish a view with the same name and
+               values.
 
 The model has to be trained on the same view. Every view knows the topic of its
 image (topic), the node subscribes to it unless image_subscriber is set.
@@ -17,19 +18,27 @@ image (topic), the node subscribes to it unless image_subscriber is set.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from camera_preprocessing.transformation.coordinate_transform import Unit
-from camera_preprocessing.transformation.region_birdseye import RegionBirdseye
+from ament_index_python.packages import get_package_share_directory
+from camera_preprocessing.transformation.bev_calibration import load_calibration_file
+from camera_preprocessing.transformation.coordinate_transform import (
+    CoordinateTransform,
+    Unit,
+)
+from camera_preprocessing.transformation.region_birdseye import (
+    RegionBirdseye,
+    bev_topic_name,
+    brightness_factor,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from camera_preprocessing.transformation.coordinate_transform import (
-        CoordinateTransform,
-    )
+    from camera_preprocessing.transformation.calibration import Calibration
 
 VIEWS = ("bev", "undistorted", "parking_bev")
 
@@ -148,11 +157,32 @@ class ImageView:
         return np.asarray(pixels, dtype=float).reshape(-1, 2)
 
 
+def load_view_calibration(calibration_file: str | Path) -> Calibration:
+    """Load the own calibration of a bird's eye view of camera_preprocessing.
+
+    Args:
+        calibration_file: Path relative to the share directory of
+            camera_preprocessing (e.g. config/parking_bev/calib_2026-11-26.bin) or
+            absolute.
+
+    Returns:
+        The calibration (read only).
+    """
+    share = Path(get_package_share_directory("camera_preprocessing"))
+    path = Path(calibration_file)
+    if not path.is_absolute():
+        path = share / path
+    return load_calibration_file(path, share / "config" / "config.yaml")
+
+
 class ParkingBevView(ImageView):
     """Parking bird's eye view, an additional bird's eye view of camera_preprocessing.
 
-    The topic is computed from the region, e.g.
-    /camera/image/bev/x_m150_2000/y_m1200_1200/r3.
+    The topic is computed from the name of the view in camera_preprocessing
+    (bev_view, e.g. "wide" -> /camera/image/bev_wide). With calibration_file in the
+    config, the view uses the own calibration of the view (the same file as
+    bev_view.<name>.calibration_file of camera_preprocessing), otherwise the
+    calibration of the given transform.
     """
 
     def __init__(self, transform: CoordinateTransform, config: dict):
@@ -162,10 +192,17 @@ class ParkingBevView(ImageView):
             transform: Transformation of camera_preprocessing (calibration).
             config: Section parking_bev of config/model.yaml.
         """
+        if config.get("calibration_file"):
+            transform = CoordinateTransform(
+                calib=load_view_calibration(config["calibration_file"])
+            )
         super().__init__(transform, birds_eye=True)
         self.name = "parking_bev"
+        self.calibration: Calibration = transform._calib
         self.birdseye = RegionBirdseye.from_config(transform, config)
-        self.topic = self.birdseye.topic_name()
+        self.topic = bev_topic_name(config["bev_view"])
+        self._raw_maps: tuple[np.ndarray, np.ndarray] | None = None
+        self._raw_size: tuple[int, int] | None = None
 
     def prepare(self, image: np.ndarray) -> np.ndarray:
         """Check the size of the received parking bird's eye view.
@@ -183,6 +220,31 @@ class ParkingBevView(ImageView):
                 f'be "" (computed: {self.topic}).'
             )
         return image
+
+    def from_raw(self, raw: np.ndarray) -> np.ndarray:
+        """Compute the view from the raw camera image like camera_preprocessing.
+
+        One remap from the raw image (source "raw" of camera_preprocessing) and the
+        same brightness scaling. For tools reading rosbags with the raw image.
+
+        Args:
+            raw: Raw grayscale camera image.
+
+        Returns:
+            The parking bird's eye view.
+        """
+        raw_size = (raw.shape[1], raw.shape[0])
+        if self._raw_maps is None or raw_size != self._raw_size:
+            distortion = self.calibration._calib_distortion
+            self._raw_maps = self.birdseye.raw_maps(
+                distortion["new_camera_matrix"],
+                distortion["dist_coeffs"],
+                tuple(int(v) for v in self.calibration.config["target_size"]),
+                raw_size,
+            )
+            self._raw_size = raw_size
+        view = RegionBirdseye.warp_raw(raw, self._raw_maps)
+        return cv2.convertScaleAbs(view, alpha=brightness_factor(raw), beta=0)
 
     def from_undistorted(self, undistorted: np.ndarray) -> np.ndarray:
         """Compute the view from the undistorted image like camera_preprocessing.

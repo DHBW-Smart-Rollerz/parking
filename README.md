@@ -43,6 +43,10 @@ The prototype of the parking pipeline after the detection (rectangle fit, tracki
 
 - `parking/pipeline.py`: `ParkingPipeline` turns the detected spots into a target spot and a path (independent of ROS): `perception/geometry.py` (rectangle fit), `perception/kalman_tracker.py` (tracking with Kalman filters, `tracker.method: kalman`; the first tracker `ema` in `perception/tracker.py` is kept for comparisons), `planning/` (vehicle geometry, checks, path planning).
 
+The parking bird's eye view has its own calibration (`parking_bev.calibration_file` in `config/model.yaml`, created with `ros2 run camera_preprocessing calibrate_bev_view`, see the README of camera_preprocessing) and is computed with one remap directly from the raw image (`ParkingBevView.from_raw`). The same file must be set for the view in `config/ros_params.yaml` of camera_preprocessing, so that the published image and the conversion px <-> mm match. Calibrate again whenever the camera was moved.
+
+The node interpolates the vehicle pose at the time of the image (`perception/pose_buffer.py`, parameter `image_latency`), not the pose at the end of the detection.
+
 The model path and the score threshold are defined in `config/model.yaml`, the parking spot and vehicle geometry, the tracking and the path planning in `config/planning.yaml`.
 
 ## Parking spot detection network
@@ -78,8 +82,9 @@ The parameters of the `parking_perception_node` are defined in `config/ros_param
 - **model_config_path**: Path to the model configuration incl. the selected detector (default: `"config/model.yaml"`).
 - **planning_config_path**: Path to the planning configuration (default: `"config/planning.yaml"`).
 - **use_pose**: Track the spots in the global frame of `pose_subscriber`, if a pose is received (default: `true`).
+- **image_latency**: Time (s) between taking the image and receiving it, used for the pose at the time of the image when the stamp of the image is not in the clock of the node (default: `0.03`).
 - **frame_id**: Frame id of the published path and target pose (default: `"vehicle"`).
-- **view**: View of the detector, the model has to be trained on it (default: `"bev"`): `"bev"` (bird's eye view of camera_preprocessing, `/camera/image/bev`), `"undistorted"` (`/camera/image/undistorted`) or `"parking_bev"` (larger bird's eye view, one of the additional bird's eye views of camera_preprocessing; its region is the section `parking_bev` of `config/model.yaml`, the topic is computed from it: `/camera/image/bev/x_m150_2000/y_m1200_1200/r3`; camera_preprocessing has to publish a view with the same values in `bev_views`).
+- **view**: View of the detector, the model has to be trained on it (default: `"bev"`): `"bev"` (bird's eye view of camera_preprocessing, `/camera/image/bev`), `"undistorted"` (`/camera/image/undistorted`) or `"parking_bev"` (larger bird's eye view, one of the additional bird's eye views of camera_preprocessing; its region is the section `parking_bev` of `config/model.yaml`, the topic is computed from its name `bev_view`: `/camera/image/bev_wide`; camera_preprocessing has to publish a view with the same name and values in `bev_views`).
 - **image_subscriber**: Topic of the preprocessed camera image (default: `""`: the topic of the view). Set it only to subscribe to another topic.
 - **pose_subscriber**: Topic of the vehicle pose (default: `"/pose_estimation/pose"`).
 - **debug_image_publisher**: Topic of the debug image (default: `"/parking/debug_image"`).
@@ -120,7 +125,16 @@ Notes:
 - `launch/`: Contains all launch files. Launch files can start multiple nodes with yaml-configurations
 - `models/`: Contains the trained network `parking_net.pt`
 - `notebooks/`: Training notebook
-- `tools/`: Helper scripts, e.g. extracting frames from rosbags or running the whole pipeline offline on a rosbag (`run_pipeline_on_bag.py`)
+- `tools/`: Helper scripts, e.g. extracting frames from rosbags or running the whole pipeline offline on a rosbag (`run_pipeline_on_bag.py`). For the YOLO model:
+  - `export_dataset.py`: CVAT annotations -> YOLO dataset (test bag excluded, oversampling of rare classes)
+  - `dgx/`: training on the DGX H100 of the DHBW (scripts and tutorial `dgx/README.md`)
+  - `benchmark.py`: model + pipeline on the test drive (`docs/benchmark/`)
+  - `preannotate_cvat.py`: pre-annotates extracted frames with a YOLO model as CVAT import (images zip + annotations.xml)
+  - `augmentation_examples.py`: image of the data augmentation of the training (`docs/augmentation.png`)
+  - `compare_models_video.py`: video with one tile per model on the same dataset, incl. benchmark values (config `config/compare_video.yaml`)
+  - `export_openvino.py`: OpenVINO export for the NUC (on a laptop with i5-1145G7 about 50 ms instead of 93 ms per image, on the NUC still to be measured)
+  - `convert_dataset_calibration.py`: converts annotated datasets to a new calibration
+  - `measure_latency.py`: latency camera image -> `/parking/path` on the running system
 - `resource/`: Contains the package name (required to build with colcon)
 - `parking`: Contains all nodes and sources for the ros package
 - `test/`: Contains all tests

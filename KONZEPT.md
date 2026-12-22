@@ -100,10 +100,12 @@ Vorhanden sind 6 Rosbags vom 28.10.2026, jeweils 18–35 s, die **nur `/camera/i
 |---|---|---|
 | 13_32_18 | Vorbeifahrt | Training (v4 bzw. BEV v1) |
 | 13_32_53 | Vorbeifahrt + zwei 90°-Manöver | Training (v5) |
-| 13_36_43 | Vorbeifahrt | Training (v6) |
+| 13_36_43 | Vorbeifahrt | **Testset (BEV v4), nie trainieren** |
 | 13_35_42 | 90°-Einparken links | Training (neu) |
 | 13_37_32 | Parallel-Einparken rechts | Training (neu) |
-| 13_38_33 | Vorbeifahrt an Parallelplätzen | **Testset, nie trainieren** |
+| 13_38_33 | Vorbeifahrt an Parallelplätzen | Training (BEV v6) |
+
+Stand 2026-12: Testset ist 13_36_43 (`BEV_Dataset_v4`, Standard von `tools/export_dataset.py` und `tools/benchmark.py`). Die älteren Abschnitte unten (Kapitel 10/12) beziehen sich noch auf 13_38_33 als Testset.
 
 ---
 
@@ -112,9 +114,9 @@ Vorhanden sind 6 Rosbags vom 28.10.2026, jeweils 18–35 s, die **nur `/camera/i
 ### 3.1 ROS-Graph
 
 ```text
-vimbax_camera ──/camera/image/raw──► camera_preprocessing ──/camera/image/bev/x_m150_2000/y_m1200_1200/r3──┐
-                                       (Entzerrung, BEV)                                │
-                                                                                        ▼
+vimbax_camera ──/camera/image/raw──► camera_preprocessing ──/camera/image/bev_wide──┐
+                                       (Entzerrung, BEV)                            │
+                                                                                    ▼
 pose_estimation ──/pose_estimation/pose──────────────────────────────► parking_perception_node
                                                                          │
                        ┌─────────────────────────────────────────────────┤
@@ -178,7 +180,7 @@ Prinzipien:
 |---|---|---|---|---|
 | `bev` (camera_preprocessing) | feste Homographie, 800 × 640 | x −0,12…1,28 m, y −0,92…1,0 m, ~2,0 m² | ~2,2 × 2,4 mm/px konstant | Rechtecke, konstante Größe |
 | `undistorted` | entzerrtes Kamerabild, 800 × 640 | bis ≥ 3 m, ±2 m, ~8,3 m² (bis 3 m geprüft) | 3/1,3 mm/px bei 0,3 m; 12/2,7 bei 1 m; 50/5,5 bei 2,5 m (vor/seitlich) | Trapeze, Größe abhängig von der Entfernung |
-| **`parking_bev`** (berechnet in `camera_preprocessing`, `/camera/image/bev/x_m150_2000/y_m1200_1200/r3`) | eigene Homographie aus dem entzerrten Bild | x −0,15…2,0 m, y ±1,2 m | 3 mm/px konstant, 800 × 717 | Rechtecke, konstante Größe |
+| **`parking_bev`** (berechnet in `camera_preprocessing`, `/camera/image/bev_wide`) | eigene Homographie aus dem entzerrten Bild | x −0,15…2,0 m, y ±1,2 m | 3 mm/px konstant, 800 × 717 | Rechtecke, konstante Größe |
 
 ### 4.2 Entscheidung: `parking_bev`
 
@@ -434,7 +436,7 @@ Gewählt wird der machbare Kandidat mit der kürzesten Bahn, optional eingeschr�
 
 | Richtung | Topic | Typ | Inhalt |
 |---|---|---|---|
-| ein | `/camera/image/bev/x_m150_2000/y_m1200_1200/r3` (parking_bev), `/camera/image/bev` oder `/camera/image/undistorted` | `sensor_msgs/Image` | je nach Parameter `view` |
+| ein | `/camera/image/bev_wide` (parking_bev), `/camera/image/bev` oder `/camera/image/undistorted` | `sensor_msgs/Image` | je nach Parameter `view` |
 | ein | `/pose_estimation/pose` | `geometry_msgs/Pose` | Fahrzeugpose (mm, `orientation.z` = Gierwinkel) |
 | aus | `/parking/path` | `nav_msgs/Path` | Posen der Hinterachse alle 20 mm, Fahrzeug-KS zum Bildzeitpunkt, mm, Quaternion; **leer ohne Ziel** |
 | aus | `/parking/target_pose` | `geometry_msgs/PoseStamped` | Zielpose der Hinterachse |
@@ -497,7 +499,7 @@ Datensatz BEV v1 (Bag 13_32_18): 983 / 126 / 507 Ecken. Die bisherigen Datensät
 ### 10.4 Aufteilung
 
 - **Training und Validierung:** Blöcke aus 10 aufeinanderfolgenden Bildern je Bag, 20 % der Blöcke gehen in die Validierung.
-- **Testset:** ein vollständig zurückgehaltener Bag (13_38_33). Aufeinanderfolgende Frames sind stark korreliert, die Validierung ist deshalb optimistisch.
+- **Testset:** ein vollständig zurückgehaltener Bag (13_36_43, `BEV_Dataset_v4`; ursprünglich 13_38_33). Aufeinanderfolgende Frames sind stark korreliert, die Validierung ist deshalb optimistisch.
 
 ---
 

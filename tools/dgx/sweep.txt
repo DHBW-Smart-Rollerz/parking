@@ -1,0 +1,4 @@
+--seed 0 --name yolo26n_alle_aug_seed0_2026-12-20
+--seed 1 --name yolo26n_alle_aug_seed1_2026-12-20
+--degrees 5 --name yolo26n_alle_aug_degrees5_2026-12-20
+--noise 0 --blur 0 --contrast 0 --name yolo26n_ohne_noise_blur_2026-12-20

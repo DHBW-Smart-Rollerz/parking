@@ -1,0 +1,52 @@
+# Comparison video of several models on the same dataset (tools/compare_models_video.py).
+# One tile per model, every tile runs the detector and the complete pipeline (fit,
+# tracking, planning) exactly like tools/benchmark.py. Paths relative to src/parking.
+#
+#   python3 src/parking/tools/compare_models_video.py [--config <this file>]
+
+# Annotated CVAT export (images + annotations*.xml), e.g. the test drive of the benchmark
+dataset: data/BEV_PARKING_calib_2026-10-28/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43
+output: runs/videos/compare_models.mp4
+
+model_config: config/model.yaml
+planning_config: config/planning.yaml
+benchmark_config: config/benchmark.yaml
+# Folder of the benchmark results (<name>.json of tools/benchmark.py)
+benchmark_results: docs/benchmark/results
+
+video:
+  fps: 6 # Frames per second of the video (the dataset has every 3rd camera frame)
+  columns: 3 # Tiles per row
+  tile_width: 640 # px, the view (800 x 717) is scaled to this width
+  every: 1 # Only every n-th image in the video (the pipeline still sees all)
+  max_images: 0 # 0: all images of the dataset
+  source_fps: 30 # Frame rate of the rosbag, for the time stamps of the tracking
+
+show:
+  ground_truth: true # Annotated spots (thin white)
+  detections: true # Raw output of the network (magenta, corners and score)
+  pipeline: true # Tracks (green/red/orange), target (thick green), path
+
+# One tile per model. name: label in the video. path: .pt or OpenVINO folder.
+# benchmark: name of the result in benchmark_results (tools/benchmark.py --name), omit
+# it if there is none. A run whose model file differs from the benchmarked one is
+# marked in the video.
+models:
+  - name: altes Fahrzeugmodell
+    path: models/yolo_pose_parking_bev.pt
+    benchmark: old_vehicle_model
+  - name: Mosaic 1.0, Seed 1
+    path: runs/dgx/yolo26n_mosaic1_seed1/weights/best.pt
+    benchmark: dgx_yolo26n_mosaic1_seed1
+  - name: Rotation 5 Grad
+    path: runs/dgx/yolo26n_mosaic1_degrees5/weights/best.pt
+    benchmark: dgx_yolo26n_mosaic1_degrees5
+  - name: Skalierung 0.5
+    path: runs/dgx/yolo26n_mosaic1_scale0.5/weights/best.pt
+    benchmark: dgx_yolo26n_mosaic1_scale0.5
+  - name: gesperrt 5-fach
+    path: runs/dgx/yolo26n_mosaic1_gesperrt5/weights/best.pt
+    benchmark: dgx_yolo26n_mosaic1_gesperrt5
+  - name: yolo26s
+    path: runs/dgx/yolo26s_mosaic1_seed0/weights/best.pt
+    benchmark: dgx_yolo26s_mosaic1_seed0

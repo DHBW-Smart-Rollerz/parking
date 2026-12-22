@@ -19,9 +19,19 @@ yolo_pose:
   #   keypoint_confidence: confidence of the network per corner >= keypoint_threshold
   #                        (networks trained with the corner visibility of
   #                        yolo_export, they learn which corners are unknown)
+  # OpenVINO export (tools/export_openvino.py, static 736 x 800): same detections as
+  # the .pt, on a laptop (i5-1145G7) 50 ms instead of 93 ms per image (median),
+  # not yet measured on the NUC of the vehicle.
+  # Model of 2026-12-20 (DGX run yolo26n_alle_aug_degrees5_2026-12-20): all annotated
+  # drives incl. 2026-11-26, rotation +-5 deg, noise/blur/contrast; on the test drive
+  # macro-F1 0.943, 0 wrong targets. The .pt works as well:
+  # model_path 'models/yolo_pose_parking_bev_2026-12-20.pt', image_size 800.
+  # Previous model: 'models/yolo_pose_parking_bev_openvino_model' (same image_size).
+  # models/yolo_pose_parking_bev_2026-12-20.onnx (static 1x3x736x800, opset 11) is the
+  # input for the Hailo Dataflow Compiler (.hef), the node has no Hailo backend yet.
   parking_bev:
-    model_path: 'models/yolo_pose_parking_bev.pt'
-    image_size: 800
+    model_path: 'models/yolo_pose_parking_bev_2026-12-20_openvino_model'
+    image_size: [736, 800]
     corner_visibility: keypoint_confidence
     keypoint_threshold: 0.5
 
@@ -29,20 +39,27 @@ yolo_pose:
 score_threshold: 0.3
 
 # Parking bird's eye view, an additional bird's eye view of camera_preprocessing
-# (RegionBirdseye). It covers a larger region than /camera/image/bev. x_range, y_range
-# and resolution define the conversion between px and mm and the topic of the image
-# (/camera/image/bev/x_<start>_<end>/y_<start>_<end>/r<resolution>, "-" -> "m",
-# here /camera/image/bev/x_m150_2000/y_m1200_1200/r3). camera_preprocessing has to
-# publish a view with the same values (bev_views in its config/ros_params.yaml).
+# (RegionBirdseye). It covers a larger region than /camera/image/bev. bev_view is the
+# name of the view in camera_preprocessing (bev_views in its config/ros_params.yaml),
+# its topic is /camera/image/bev_<name>. x_range, y_range and resolution define the
+# conversion between px and mm and have to be the same values as in
+# camera_preprocessing (the node checks the image size).
 # Changing these values changes the images, the annotations and models of this view
 # have to be converted or recreated.
 parking_bev:
+  bev_view: "wide" # -> /camera/image/bev_wide
   x_range: [-150, 2000] # mm in driving direction (image up)
   y_range: [-1200, 1200] # mm to the left (image left)
   resolution: 3.0 # mm per px -> 800 x 717 px
+  # Own calibration of the view in camera_preprocessing (relative to its share
+  # directory), the same file as bev_view.wide.calibration_file there. Only needed to
+  # compute the view from the raw image (tools on rosbags), px <-> mm uses only the
+  # region and the ground_correction. Use the file of the session of the rosbag
+  # (chessboard of that day), e.g. calib_2026-10-28.bin for the bags of 2026-10-28.
+  calibration_file: "config/parking_bev/calib_2026-11-26.bin"
   # Homography nominal -> real vehicle frame (mm), corrects the
   # calibration, fitted by tools/fit_ground_correction.py
-  ground_correction: [[0.810021845, -0.049071048, 88.576241514], [-0.0, 0.822226555, 0.0], [7.8656e-05, 0.000150195, 1.0]]
+  ground_correction: [[0.881025218, -0.077146629, 56.070747562], [-0.0, 0.901804431, 0.0], [5.3005e-05, 8.2377e-05, 1.0]]
 
 # Corners closer than this to the black area of the bird's eye view (outside of the
 # camera's field of view) count as not visible, the parking spot is cut off. In px.

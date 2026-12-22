@@ -92,6 +92,12 @@ def main() -> None:  # noqa: PLR0915
         help="Tracker (default: tracker.method of the planning config)",
     )
     parser.add_argument("--topic", default="/camera/image/raw")
+    parser.add_argument(
+        "--calibration",
+        default=None,
+        help="parking_bev: calibration of the session of the rosbag (default: "
+        "calibration_file of the model config)",
+    )
     parser.add_argument("--model-config", default="config/model.yaml")
     parser.add_argument("--planning-config", default="config/planning.yaml")
     args = parser.parse_args()
@@ -101,6 +107,8 @@ def main() -> None:  # noqa: PLR0915
     transform = CoordinateTransform(calib=calibration)
     with (PACKAGE_DIR / args.model_config).open() as file:
         model_config = yaml.safe_load(file)
+    if args.calibration:
+        model_config["parking_bev"]["calibration_file"] = args.calibration
     view = create_view(args.view, transform, model_config)
     visibility_border = int(model_config.get("visibility_border", 8))
     detector = model.create_model(
@@ -123,14 +131,19 @@ def main() -> None:  # noqa: PLR0915
     video = None
     statistics = Statistics()
     images = read_images(
-        args.bag, args.topic, calibration, args.every, birds_eye=args.view == "bev"
+        args.bag,
+        args.topic,
+        calibration,
+        args.every,
+        birds_eye=args.view == "bev",
+        raw=isinstance(view, ParkingBevView),
     )
     for index, stamp, topic_image in images:
         if args.max_frames and statistics.frames >= args.max_frames:
             break
         if isinstance(view, ParkingBevView):
-            # Like the parking bird's eye view of camera_preprocessing
-            image = view.prepare(view.from_undistorted(topic_image))
+            # Like the parking bird's eye view of camera_preprocessing (source raw)
+            image = view.prepare(view.from_raw(topic_image))
         else:
             image = view.prepare(topic_image)
 
@@ -178,7 +191,13 @@ def main() -> None:  # noqa: PLR0915
 
 
 def read_images(
-    bag: Path, topic: str, calibration: Calibration, every: int, *, birds_eye: bool
+    bag: Path,
+    topic: str,
+    calibration: Calibration,
+    every: int,
+    *,
+    birds_eye: bool,
+    raw: bool = False,
 ) -> Iterator[tuple[int, float, np.ndarray]]:
     """Reads every n-th image of the rosbag, preprocessed like camera_preprocessing.
 
@@ -189,6 +208,7 @@ def read_images(
         every: Use every n-th image
         birds_eye: Bird's eye view of camera_preprocessing (/camera/image/bev)
             instead of the undistorted image (/camera/image/undistorted)
+        raw: Yield the raw camera image (views computed from the raw image)
 
     Yields:
         Index of the image in the rosbag, its time stamp in s and the preprocessed
@@ -212,6 +232,10 @@ def read_images(
             image = bridge.imgmsg_to_cv2(
                 deserialize_message(data, Image), desired_encoding="mono8"
             )
+            if raw:
+                yield index, stamp_ns * 1e-9, image
+                index += 1
+                continue
             image = calibration.downscale_image(image)
             image = adjust_brightness(image, TARGET_BRIGHTNESS)
             image = distortion.undistort_image(image)

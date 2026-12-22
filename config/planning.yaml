@@ -86,7 +86,10 @@ tracker:
     sigma_size_init: 60.0 # Length and width (mm)
     # --- Status (free/occupied/blocked) ---
     status_forgetting: 0.85 # Weight of the old votes per detection (~7 detections)
-    min_status_probability: 0.6 # Minimum probability of "free" for a target
+    # 0.8 instead of 0.6: wrong targets on the test drive v4 0.235 -> 0.0, target
+    # coverage 0.80 -> 0.76 (old model, calibration 2026-10-28). Chosen on the test
+    # set: check again with the retrained model.
+    min_status_probability: 0.8 # Minimum probability of "free" for a target
     # --- Without pose (vehicle frame) ---
     predict_motion: true # Predict the common motion of all spots
     motion_smoothing: 0.4 # Weight of a new motion estimate

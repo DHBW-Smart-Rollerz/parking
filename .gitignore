@@ -170,6 +170,10 @@ cython_debug/
 # Datasets in the parking bird's eye view (one folder per CVAT task), without rosbags
 !/data/BEV_PARKING/
 /data/BEV_PARKING/**/metadata.yaml
+# Test drive of the benchmark in the current calibration (tools/benchmark.py)
+!/data/BEV_PARKING_calib_2026-10-28/
+/data/BEV_PARKING_calib_2026-10-28/*
+!/data/BEV_PARKING_calib_2026-10-28/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43/
 
 # Rosbags and archives (e.g. CVAT exports), if copied into the package
 *.mcap

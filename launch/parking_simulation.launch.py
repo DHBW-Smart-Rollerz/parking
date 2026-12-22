@@ -5,7 +5,7 @@ simulated sensors, the parking perception and the maneuver node, which drives in
 the first parking spot with a planned path:
 
     Gazebo ──/camera/image/raw──► camera_preprocessing (calibration of the sim camera)
-       │                                 │ /camera/image/bev/x_m150_2000/y_m1200_1200/r3
+       │                                 │ /camera/image/bev_wide
        │                                 ▼
        ├─/sensor/imu, /sensor/velocity─► pose_estimation ──/pose_estimation/pose─┐
        │                                                                         ▼
@@ -53,11 +53,12 @@ def generate_launch_description() -> LaunchDescription:
     pose_estimation_share = get_package_share_directory("pose_estimation")
     sim_config = str(Path(parking_share) / "config" / "sim")
 
-    # Region of the parking bird's eye view (config/model.yaml), camera_preprocessing
-    # publishes it as additional bird's eye view, the perception computes the topic
-    # from the same values
+    # Name and region of the parking bird's eye view (config/model.yaml),
+    # camera_preprocessing publishes it as additional bird's eye view
+    # /camera/image/bev_<name>, the perception subscribes to the same name
     with (Path(parking_share) / "config" / "model.yaml").open() as file:
         parking_bev = yaml.safe_load(file)["parking_bev"]
+    view_name = parking_bev["bev_view"]
 
     start_pose = [
         "name: 'smarty', position: {x: ",
@@ -139,9 +140,9 @@ def generate_launch_description() -> LaunchDescription:
                         "image_topic": "/camera/image/raw",
                         "undistorted_publisher_topic": "/camera/image/undistorted",
                         "birds_eye_publisher_topic": "/camera/image/bev",
-                        "bev_views": ["parking"],
+                        "bev_views": [view_name],
                         **{
-                            f"bev_view.parking.{key}": parking_bev[key]
+                            f"bev_view.{view_name}.{key}": parking_bev[key]
                             for key in ("x_range", "y_range", "resolution")
                         },
                     }

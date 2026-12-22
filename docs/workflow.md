@@ -17,7 +17,7 @@ Rosbag (/camera/image/raw, 2064x1544 mono8)
   │
   ├─ camera_preprocessing ──► /camera/image/undistorted
   │                       ├─► /camera/image/bev          (Vogelperspektive, 800x640)
-  │                       └─► /camera/image/bev/x_m150_2000/y_m1200_1200/r3  (Parking-BEV, 800x717)
+  │                       └─► /camera/image/bev_wide  (Parking-BEV, 800x717)
   │                                  │
   │                                  ▼
   │                         parking_perception_node
@@ -62,7 +62,7 @@ ros2 launch camera_preprocessing camera_preprocessing.launch.py
 ros2 bag play /home/smartrollerz/rosbags/rosbag2_2026_10_28-13_36_43 --loop
 ```
 
-In `rqt_image_view` wählst du oben das Topic aus: `/camera/image/bev/x_m150_2000/y_m1200_1200/r3` für die Parking-BEV (der Name enthält Bereich und Auflösung, siehe `bev_views` in `config/ros_params.yaml` von camera_preprocessing), `/camera/image/bev` für die normale Vogelperspektive oder `/camera/image/undistorted` für das entzerrte Kamerabild.
+In `rqt_image_view` wählst du oben das Topic aus: `/camera/image/bev_wide` für die Parking-BEV (View `wide` aus `bev_views` in `config/ros_params.yaml` von camera_preprocessing), `/camera/image/bev` für die normale Vogelperspektive oder `/camera/image/undistorted` für das entzerrte Kamerabild.
 
 Starte `rqt_image_view` mit `/usr/bin/python3`. Das Python aus pyenv hat kein PyQt5, deshalb bricht ein einfaches `rqt_image_view` mit einem ImportError ab.
 

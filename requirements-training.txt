@@ -2,3 +2,4 @@
 jupyter
 matplotlib
 tqdm
+albumentations==2.0.8  # Noise, blur, contrast in tools/dgx/train_yolo_pose.py

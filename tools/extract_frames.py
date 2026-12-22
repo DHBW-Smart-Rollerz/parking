@@ -12,7 +12,11 @@ Views:
 
 Usage:
     python3 src/parking/tools/extract_frames.py <bag> <output dir> \
-        [--every 5] [--view bev|undistorted|parking_bev] [--topic /camera/image/raw]
+        [--every 5] [--view bev|undistorted|parking_bev] [--topic /camera/image/raw] \
+        [--prefix <name>]
+
+The images are named <prefix>_<index>.png (index of the message in the bag, prefix:
+name of the bag folder by default).
 """
 
 from __future__ import annotations
@@ -30,10 +34,11 @@ from camera_preprocessing.transformation.coordinate_transform import (
     CoordinateTransform,
 )
 from camera_preprocessing.transformation.distortion import Distortion
-from camera_preprocessing.transformation.region_birdseye import RegionBirdseye
 from cv_bridge import CvBridge
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
+
+from parking.perception.view import ParkingBevView
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 TARGET_BRIGHTNESS = 50  # Same value as in the camera_preprocessing node
@@ -61,6 +66,16 @@ def main() -> None:
         "--view", choices=["bev", "undistorted", "parking_bev"], default="bev"
     )
     parser.add_argument("--topic", default="/camera/image/raw")
+    parser.add_argument(
+        "--prefix", default=None, help="Image name prefix, default: bag folder name"
+    )
+    parser.add_argument(
+        "--calibration",
+        default=None,
+        help="parking_bev: calibration of the session of the rosbag (relative to the "
+        "share directory of camera_preprocessing, default: calibration_file of "
+        "config/model.yaml), e.g. config/parking_bev/calib_2026-10-28.bin",
+    )
     args = parser.parse_args()
 
     calibration = Calibration()
@@ -70,9 +85,10 @@ def main() -> None:
     if args.view == "parking_bev":
         with (PACKAGE_DIR / "config" / "model.yaml").open() as file:
             config = yaml.safe_load(file)["parking_bev"]
-        parking_birdseye = RegionBirdseye.from_config(
-            CoordinateTransform(calib=calibration), config
-        )
+        if args.calibration:
+            config = {**config, "calibration_file": args.calibration}
+        # One remap from the raw image like camera_preprocessing (source "raw")
+        parking_view = ParkingBevView(CoordinateTransform(calib=calibration), config)
     bridge = CvBridge()
 
     reader = rosbag2_py.SequentialReader()
@@ -83,6 +99,7 @@ def main() -> None:
     reader.set_filter(rosbag2_py.StorageFilter(topics=[args.topic]))
 
     args.output.mkdir(parents=True, exist_ok=True)
+    prefix = args.prefix or args.bag.name
     index = 0
     saved = 0
     while reader.has_next():
@@ -90,15 +107,21 @@ def main() -> None:
         if index % args.every == 0:
             msg = deserialize_message(data, Image)
             image = bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
+            if args.view == "parking_bev":
+                cv2.imwrite(
+                    str(args.output / f"{prefix}_{index:06d}.png"),
+                    parking_view.from_raw(image),
+                )
+                saved += 1
+                index += 1
+                continue
             image = calibration.downscale_image(image)
             image = adjust_brightness(image, TARGET_BRIGHTNESS)
             image = distortion.undistort_image(image)
             if args.view == "bev":
                 image = birdseye.transform_img(image)
-            elif args.view == "parking_bev":
-                image = parking_birdseye.warp(image)
 
-            cv2.imwrite(str(args.output / f"{args.bag.name}_{index:06d}.png"), image)
+            cv2.imwrite(str(args.output / f"{prefix}_{index:06d}.png"), image)
             saved += 1
         index += 1
 

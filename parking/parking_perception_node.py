@@ -19,6 +19,7 @@ from timing import timer
 from parking.config import load_config
 from parking.perception import model, visualization
 from parking.perception.geometry import Pose2D
+from parking.perception.pose_buffer import PoseBuffer
 from parking.perception.view import create_view
 from parking.pipeline import ParkingPipeline, ParkingResult
 
@@ -53,7 +54,14 @@ class ParkingPerceptionNode(SmartyNode):
                 "camera_config_file": "",
                 "view": "bev",
                 "use_pose": True,
+                # Time from the exposure of the image to its reception here (s):
+                # camera, camera_preprocessing and transport. Used to look up the
+                # pose at the time of the image if the time stamp of the image is
+                # not in the clock of this node (camera clock of the rosbags).
+                "image_latency": 0.03,
                 "frame_id": "vehicle",
+                # ACTIVE: the node is not in smarty_utils.enums.Nodes yet, the state
+                # machine does not set its state. Inactive, it skips every image.
                 "state": NodeState.ACTIVE.value,
                 "debug": False,
             },
@@ -78,7 +86,7 @@ class ParkingPerceptionNode(SmartyNode):
 
         # Create required objects
         self.cv_bridge = cv_bridge.CvBridge()
-        self.latest_pose: geometry_msgs.msg.Pose | None = None
+        self.poses = PoseBuffer(duration=2.0)
 
         # Transformation between the image (px) and the vehicle frame (mm). Loads the
         # calibration (calib.bin) of the camera_preprocessing package, or the one
@@ -171,7 +179,7 @@ class ParkingPerceptionNode(SmartyNode):
     def _reset(self) -> None:
         """Reset the node to its initial state."""
         del self.model
-        self.latest_pose = None
+        self.poses.clear()
         self.model = model.create_model(
             root=self.package_path,
             model_config_path=self.model_config_path,
@@ -192,19 +200,37 @@ class ParkingPerceptionNode(SmartyNode):
                 throttle_duration_sec=5.0,
             )
             return
-        self.latest_pose = msg
+        self.poses.add(self._now(), Pose2D(*values))
+
+    def _now(self) -> float:
+        """Return the time of the node clock in s."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def image_time(self, msg: sensor_msgs.msg.Image, received: float) -> float:
+        """Return the time of the image in the clock of the node (s).
+
+        The time stamp of the image if it is in the clock of this node (e.g. driver
+        with ROS time, simulation), otherwise the receive time minus image_latency
+        (e.g. camera clock of the vimbax driver in the rosbags).
+        """
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if 0.0 <= received - stamp < 1.0:
+            return stamp
+        return received - float(self.get_parameter("image_latency").value)
 
     def image_callback(self, msg: sensor_msgs.msg.Image) -> None:
         """Executed by the ROS2 system whenever a new image is received."""
-        # Execute the prediction
-        self.execute_prediction(msg)
+        if not self.active:
+            return  # Inactive or reset: nothing to do (NodeState of SmartyNode)
+        self.execute_prediction(msg, self._now())
 
     @timer.Timer(name="total", filter_strength=40)
-    def execute_prediction(self, msg: sensor_msgs.msg.Image) -> None:
+    def execute_prediction(self, msg: sensor_msgs.msg.Image, received: float) -> None:
         """Execute the prediction.
 
         Args:
             msg: The image message.
+            received: Receive time of the image in the clock of the node (s).
         """
         with timer.Timer(name="msg_transport", filter_strength=40):
             # The image has to be retrieved from the message
@@ -224,13 +250,10 @@ class ParkingPerceptionNode(SmartyNode):
 
         with timer.Timer(name="planning", filter_strength=40):
             # Rectangle fit, tracking, checks of the spots and path into the target
-            vehicle_pose = None
-            if self.use_pose and self.latest_pose is not None:
-                vehicle_pose = Pose2D(
-                    self.latest_pose.position.x,
-                    self.latest_pose.position.y,
-                    self.latest_pose.orientation.z,  # yaw in rad (pose_estimation)
-                )
+            # Pose at the time of the image (not after the detection), yaw in rad
+            vehicle_pose = (
+                self.poses.at(self.image_time(msg, received)) if self.use_pose else None
+            )
             # Time stamp of the image (time step of the tracker), 0: not set
             stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
             result = self.pipeline.update(

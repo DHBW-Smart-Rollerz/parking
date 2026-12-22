@@ -11,9 +11,9 @@ parking_perception_node:
     #   "undistorted": undistorted camera image (/camera/image/undistorted)
     #   "parking_bev": larger bird's eye view for parking, one of the additional
     #                  bird's eye views of camera_preprocessing (bev_views in its
-    #                  config/ros_params.yaml). The region is the section parking_bev
-    #                  of config/model.yaml, the topic is computed from it:
-    #                  /camera/image/bev/x_m150_2000/y_m1200_1200/r3
+    #                  config/ros_params.yaml). Name and region are the section
+    #                  parking_bev of config/model.yaml, the topic is computed from
+    #                  the name: /camera/image/bev_wide
     view: "parking_bev"
 
     # true: track the spots in the global frame of pose_subscriber (if received),
