@@ -10,8 +10,11 @@ validation split and compiled for Hailo-8. The decoding runs on the CPU.
         models/yolo_pose_parking_bev_2026-12-20.onnx \
         data/yolo/parking_bev_2026-12-20/images/val
 
-Writes <model>.hef next to the ONNX model and the intermediate .har files into
-runs/hailo/<model>/. Measure on the NUC with `hailortcli benchmark <model>.hef`.
+Writes <model>.hef and <model>_hailo_decode.onnx (the cut-off decoding, run on the
+CPU by parking/perception/hailo_network.py, with the class names of the model) next
+to the ONNX model and the intermediate .har files into runs/hailo/<model>/. With
+--decode-only only the decoding model is written (no Dataflow Compiler needed).
+Measure the network alone on the NUC with `hailortcli benchmark <model>.hef`.
 """
 
 from __future__ import annotations
@@ -34,6 +37,34 @@ END_NODES = [
     )
 ]
 PAD_VALUE = 114  # letterbox colour of Ultralytics
+
+
+def decode_path(hef_path: Path) -> Path:
+    """Returns the path of the decoding model belonging to a HEF."""
+    return hef_path.with_name(f"{hef_path.stem}_hailo_decode.onnx")
+
+
+def export_decode(onnx_path: Path, out: Path) -> None:
+    """Writes the part of the ONNX model after the end nodes (YOLO decoding).
+
+    Inputs are the outputs of the 9 head convolutions (NCHW), output is output0 of
+    the full model. The metadata (class names, keypoint shape, ...) is copied.
+
+    Args:
+        onnx_path (Path): full ONNX model of the Ultralytics export
+        out (Path): path of the decoding model
+    """
+    import onnx  # noqa: PLC0415 - only needed here
+
+    model = onnx.load(onnx_path)
+    outputs = {n.name: n.output[0] for n in model.graph.node}
+    onnx.utils.extract_model(
+        str(onnx_path), str(out), [outputs[name] for name in END_NODES], ["output0"]
+    )
+    decode = onnx.load(out)
+    decode.metadata_props.extend(model.metadata_props)
+    onnx.save(decode, out)
+    print(f"decoding model written to {out}")
 
 
 def letterbox(image: np.ndarray, height: int, width: int) -> np.ndarray:
@@ -93,8 +124,6 @@ def calibration_set(
 
 def main() -> None:
     """Parses, quantizes and compiles the model."""
-    from hailo_sdk_client import ClientRunner  # noqa: PLC0415 - only in the DFC venv
-
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("onnx", type=Path, help="ONNX model of the Ultralytics export")
     parser.add_argument("calib_images", type=Path, help="Folder with validation images")
@@ -108,14 +137,21 @@ def main() -> None:
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, help="HEF path (default: next to the ONNX)")
+    parser.add_argument(
+        "--decode-only", action="store_true", help="Only write the decoding model"
+    )
     args = parser.parse_args()
 
     name = args.onnx.stem
     work = Path(__file__).resolve().parents[2] / "runs" / "hailo" / name
     work.mkdir(parents=True, exist_ok=True)
     hef_path = args.out or args.onnx.with_suffix(".hef")
+    export_decode(args.onnx, decode_path(hef_path))
+    if args.decode_only:
+        return
 
     import onnx  # noqa: PLC0415 - only needed here
+    from hailo_sdk_client import ClientRunner  # noqa: PLC0415 - only in the DFC venv
 
     shape = [
         d.dim_value

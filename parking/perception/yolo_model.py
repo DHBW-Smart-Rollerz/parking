@@ -70,7 +70,7 @@ class YoloParkingSpotModel(ParkingSpotModel):
         )
 
     def _load_model(self, path: Path) -> None:
-        """Loads the trained network (best.pt of the Ultralytics training).
+        """Loads the trained network (best.pt, OpenVINO export or Hailo HEF).
 
         Args:
             path (Path): path to the model
@@ -81,7 +81,14 @@ class YoloParkingSpotModel(ParkingSpotModel):
             )
             return
 
-        self.network = YOLO(path, task="pose")
+        if path.suffix == ".hef":  # Hailo-8, see parking/perception/hailo_network.py
+            from parking.perception.hailo_network import (  # noqa: PLC0415
+                HailoPoseNetwork,
+            )
+
+            self.network = HailoPoseNetwork(path)
+        else:
+            self.network = YOLO(path, task="pose")
         names = self.network.names
         self.classes = [names[class_id] for class_id in range(len(names))]
         self.logger.info(f"Loaded YOLO model {path} with classes {self.classes}")
