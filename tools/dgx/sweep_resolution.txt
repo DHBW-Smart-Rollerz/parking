@@ -1,0 +1,4 @@
+--imgsz 640 --degrees 5 --name yolo26n_640_degrees5_2026-12-23
+--imgsz 576 --degrees 5 --name yolo26n_576_degrees5_2026-12-23
+--imgsz 512 --degrees 5 --name yolo26n_512_degrees5_2026-12-23
+--imgsz 640 --degrees 5 --seed 1 --name yolo26n_640_degrees5_seed1_2026-12-23

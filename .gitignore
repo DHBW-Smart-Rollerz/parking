@@ -174,6 +174,7 @@ cython_debug/
 !/data/BEV_PARKING_calib_2026-10-28/
 /data/BEV_PARKING_calib_2026-10-28/*
 !/data/BEV_PARKING_calib_2026-10-28/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43/
+!/data/BEV_PARKING_calib_2026-10-28/BEV_Dataset_v5_rosbag2_2026_10_28-13_37_32/
 
 # Rosbags and archives (e.g. CVAT exports), if copied into the package
 *.mcap

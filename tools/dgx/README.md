@@ -125,6 +125,11 @@ Hinweise:
   sonst überschreiben sich Läufe. Ohne `--name` enthält der Laufname den Datensatz.
 - Der aktuelle Sweep (4 Läufe): alle Augmentierungen mit Seed 0 und 1, Rotation ±5° und ohne
   Rauschen/Unschärfe/Kontrast (zeigt, ob diese helfen).
+- `sweep_resolution.txt` (Latenz, 2026-12-23): Training mit kleinerer Eingangsgröße (640/576/512)
+  für ein schnelleres Netz auf dem Hailo-8. Vor dem Upload als `sweep.txt` kopieren. Ohne
+  Retraining verliert das Modell bei kleinerer Eingabe zu viel (576×640: Macro-F1 0,926 und
+  10 Fehlziele statt 0,943 und 0). Danach exportieren mit `imgsz=[H, W]` passend zur Größe
+  (z. B. 576×640) und erneut `tools/hailo/` kompilieren.
 - Einzelne Zeilen neu starten: `sbatch --array=1,3 train_yolo_pose_sweep.slurm`.
 - Mosaic (vier Bilder zu einem gekachelt) 1.0 ist Standard: auf der Testfahrt Macro-F1 0,911 statt 0,857 mit 0.5.
 - `train_gesperrt5.txt` im Datensatz: gesperrte 90°-Plätze 5-fach statt 3-fach (`export_dataset.py --oversample Parking_90_gesperrt=5`, `train.txt` daraus umbenennen).
