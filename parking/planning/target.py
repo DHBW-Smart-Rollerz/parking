@@ -89,6 +89,8 @@ class ParkingPlanner:
         ]
         self.max_heading_error = math.radians(config["max_heading_error"])
         self.preferred_kind = config.get("preferred_kind", "any")
+        # Side of the road per kind for a new target (left: y > 0, right: y < 0)
+        self.allowed_side: dict[str, str] = config.get("allowed_side", {})
         self.target_id: int | None = None  # Track id of the last target
 
     def evaluate(
@@ -126,6 +128,12 @@ class ParkingPlanner:
             )
             return candidate
 
+        side = self.allowed_side.get(track.kind, "any")
+        if track.id != self.target_id and (
+            (side == "left" and spot.y <= 0) or (side == "right" and spot.y >= 0)
+        ):
+            candidate.reason = f"not on the {side} side"
+            return candidate
         start = Pose2D(self.vehicle.rear_axle_x, 0.0, 0.0)
         if track.kind == PERPENDICULAR:
             self._plan_perpendicular(candidate, start)

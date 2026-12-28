@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from parking.perception.geometry import (
     Pose2D,
@@ -453,3 +454,16 @@ def test_sim_planning_overrides_load():
     config = load_config(CONFIG, CONFIG.parent / "sim" / "planning_overrides.yaml")
     pipeline = ParkingPipeline(config)
     assert pipeline.vehicle.rear_axle_x == -115
+
+
+@pytest.mark.parametrize(
+    ("side", "planned"), [("any", True), ("right", True), ("left", False)]
+)
+def test_allowed_side_of_parallel_spots(side, planned):
+    config = yaml.safe_load(CONFIG.read_text())
+    config["planner"]["allowed_side"] = {"parallel": side}
+    pipeline = ParkingPipeline(config)
+    corners = Pose2D(700, -380, 0.02).to_parent(rectangle_template(700, 300))
+    for _ in range(3):
+        result = pipeline.update([ParkingSpot(corners, 0.9, "Parking_Parallel_Frei")])
+    assert (result.target is not None) == planned

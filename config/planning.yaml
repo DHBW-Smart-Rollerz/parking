@@ -121,4 +121,11 @@ planner:
   perpendicular_entry: [forward, backward] # Tried in this order
   max_heading_error: 15 # Maximum angle between vehicle and parallel spot
   preferred_kind: any # any, perpendicular or parallel
+  # Side of the road per kind of spot for a new target (vehicle frame: left = +y).
+  # CAuDri regulations 2026: perpendicular spots only on the left (5.4.2), parallel
+  # spots only on the right (5.4.1); a spot on the other side is a wrong detection
+  # (or a drive against the direction of the track, e.g. part of the 2026-11-26
+  # drive and the test drive). any: no check. The current target is kept when its
+  # centre crosses the vehicle axis during the maneuver.
+  allowed_side: { perpendicular: any, parallel: any } # left, right or any
   sample_step: 20 # Distance of the published path poses
