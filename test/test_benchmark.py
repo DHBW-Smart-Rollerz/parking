@@ -20,6 +20,7 @@ from parking.evaluation.benchmark import (
     rating,
     score,
     system_metrics,
+    tracks_at_spots,
 )
 
 CONFIG = yaml.safe_load(
@@ -137,6 +138,40 @@ def test_system_metrics():
     assert metrics["wrong_target_rate"] == pytest.approx(0.5)
     assert metrics["target_switches_per_100"] == pytest.approx(25.0)
     assert metrics["time_to_first_target_s"] == pytest.approx(0.5)
+
+
+def test_tracks_at_spots_counts_duplicates_once():
+    annotations = [spot(1000, -400), spot(1000, -750), spot(1000, 400, kind="parallel")]
+    tracks = [
+        (np.array([1000, -400]), "perpendicular"),
+        (np.array([1000, -560]), "perpendicular"),  # duplicate, nearer to the first
+        (np.array([1000, -750]), "perpendicular"),
+        (np.array([1000, 400]), "perpendicular"),  # other kind: not counted
+        (np.array([0, -2000]), "perpendicular"),  # no annotation near
+    ]
+    assert tracks_at_spots(tracks, annotations, 200) == (2, 1)
+
+
+def test_system_metrics_of_duplicate_tracks():
+    sequence = [
+        SystemFrame(
+            0.0,
+            free_annotated=False,
+            target_id=None,
+            target_status=None,
+            spot_tracks=(1, 2),
+        ),
+        SystemFrame(
+            0.5,
+            free_annotated=False,
+            target_id=None,
+            target_status=None,
+            spot_tracks=(1, 1),
+        ),
+    ]
+    metrics = system_metrics([sequence])
+    assert metrics["tracks_per_tracked_spot"] == pytest.approx(1.25)
+    assert metrics["duplicate_spot_rate"] == pytest.approx(0.25)
 
 
 # --- Score and gates ---------------------------------------------------------------

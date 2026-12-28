@@ -12,7 +12,10 @@ Per track:
   their errors are hardly correlated.
 - Motion model: static. In the global frame of the pose_estimation the spots do not
   move, only the uncertainty grows with q_* (drift of the pose). In the moving
-  vehicle frame (no pose) all spots move with the same estimated motion.
+  vehicle frame (no pose) all spots move with the same estimated motion: a
+  translation and, with predict_rotation, a rotation about the origin of the vehicle
+  frame, estimated from the yaw change of the assigned spots (measured to about
+  1 deg, more stable than a rotation from a few spot centers).
 - Measurement: pose and size of the rectangle fit. The noise grows with the distance
   to the camera (like the tracking package), the residual of the fit and with fewer
   visible corners. The yaw is ambiguous by 180 deg, its innovation is wrapped to
@@ -22,6 +25,10 @@ Per track:
   frame to frame and votes for the status of the track instead.
 - Status: probability of free/occupied/blocked from the score weighted detections
   with exponential forgetting.
+- Duplicates: two tracks of the same kind are merged if their centers are closer
+  than duplicate_distance or their rectangles overlap by more than
+  duplicate_overlap of the smaller one. The second case mostly is a spot first
+  seen cut off and later completely: the merged track takes the new geometry.
 - Lifecycle: a track is confirmed after min_hits detections (min_valid_hits with a
   reliable geometry). Missed detections only count while the spot lies completely in
   the field of view. A hidden spot (e.g. next to the vehicle during the maneuver) is
@@ -37,6 +44,7 @@ from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING
 
+import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
@@ -180,7 +188,9 @@ class KalmanSpotTracker:
         status_forgetting: float = 0.85,
         min_status_probability: float = 0.6,
         duplicate_distance: float = 150.0,
+        duplicate_overlap: float = 0.0,
         predict_motion: bool = True,
+        predict_rotation: bool = False,
         motion_smoothing: float = 0.4,
     ):
         """Initialize the KalmanSpotTracker.
@@ -215,8 +225,12 @@ class KalmanSpotTracker:
                 target (used by the planner).
             duplicate_distance: Tracks of the same kind closer than this are merged
                 (0: off).
+            duplicate_overlap: Tracks of the same kind whose rectangles overlap by
+                more than this share of the smaller one are merged (0: off).
             predict_motion: Predict the common motion of all spots in the vehicle
                 frame (no pose).
+            predict_rotation: Also predict the rotation of the vehicle frame from the
+                yaw change of the assigned spots (only with predict_motion).
             motion_smoothing: Weight of a new motion estimate (0, 1].
         """
         self.dt = dt
@@ -241,17 +255,21 @@ class KalmanSpotTracker:
         self.status_forgetting = status_forgetting
         self.min_status_probability = min_status_probability
         self.duplicate_distance = duplicate_distance
+        self.duplicate_overlap = duplicate_overlap
         self.predict_motion = predict_motion
+        self.predict_rotation = predict_rotation
         self.motion_smoothing = motion_smoothing
 
         self.tracks: list[KalmanTrack] = []
         self.motion = np.zeros(2)  # Common motion of all spots per frame
+        self.rotation = 0.0  # Common rotation of all spots per frame (rad)
         self._ids = count()
 
     def reset(self) -> None:
         """Delete all tracks."""
         self.tracks = []
         self.motion = np.zeros(2)
+        self.rotation = 0.0
 
     def confirmed(self, track: KalmanTrack) -> bool:
         """Return whether the track was detected often enough."""
@@ -281,17 +299,19 @@ class KalmanSpotTracker:
             All current tracks.
         """
         dt = self.dt if dt is None else min(max(dt, MIN_DT), MAX_DT)
-        previous = {track.id: track.position.copy() for track in self.tracks}
+        previous = {
+            track.id: (track.position.copy(), track.yaw) for track in self.tracks
+        }
         self._predict(dt, moving_frame=moving_frame)
         self._update_visibility(field_of_view)
 
         noise = [self._noise(m) for m in measurements]
         assignment = self._associate(measurements, noise)
-        moved = []
+        moved = []  # (previous pose of the track, its measurement)
         for i, j in assignment:
             track, measurement = self.tracks[j], measurements[i]
-            if measurement.valid:
-                moved.append(measurement.fit.pose.position - previous[track.id])
+            if measurement.valid and track.id in previous:
+                moved.append((*previous[track.id], measurement))
             self._update_track(track, measurement, noise[i])
 
         if moving_frame and self.predict_motion:
@@ -310,7 +330,7 @@ class KalmanSpotTracker:
             if i not in assigned_measurements and measurement.valid:
                 self.tracks.append(self._new_track(measurement, noise[i]))
 
-        if self.duplicate_distance > 0:
+        if self.duplicate_distance > 0 or self.duplicate_overlap > 0:
             self._merge_duplicates()
         return self.tracks
 
@@ -320,14 +340,21 @@ class KalmanSpotTracker:
 
     def _predict(self, dt: float, *, moving_frame: bool) -> None:
         """Predict all tracks by dt (static model, the uncertainty grows)."""
-        motion = self.motion if moving_frame and self.predict_motion else np.zeros(2)
+        moving = moving_frame and self.predict_motion
+        motion = self.motion if moving else np.zeros(2)
+        turn = self.rotation if moving else 0.0
+        rotation = rotation_matrix(turn)
         motion_var = (self.q_motion * float(np.linalg.norm(motion))) ** 2
+        turn_var = (self.q_motion * turn) ** 2  # rad^2
         for track in self.tracks:
-            track.position = track.position + motion
-            track.position_cov = track.position_cov + np.eye(2) * (
-                self.q_pos**2 * dt + motion_var
-            )
-            track.yaw_var += self.q_yaw**2 * dt
+            track.position = rotation @ track.position + motion
+            # The uncertainty of the rotation moves far spots more
+            distance_sq = float(track.position @ track.position)
+            track.position_cov = rotation @ track.position_cov @ rotation.T + np.eye(
+                2
+            ) * (self.q_pos**2 * dt + motion_var + turn_var * distance_sq)
+            track.yaw = half_turn(track.yaw + turn)
+            track.yaw_var += self.q_yaw**2 * dt + turn_var
             track.length_var += self.q_size**2 * dt
             track.width_var += self.q_size**2 * dt
             track.age += 1
@@ -459,15 +486,33 @@ class KalmanSpotTracker:
             measurement.status, 0.0
         ) + max(measurement.score, 1e-3)
 
-    def _update_motion(self, moved: list[np.ndarray]) -> None:
+    def _update_motion(
+        self, moved: list[tuple[np.ndarray, float, Measurement]]
+    ) -> None:
         """Estimate the common motion of the spots since the last frame.
 
-        Median of the offsets of the assigned spots (robust against wrong
-        assignments), smoothed. Only the translation, the rotation estimated from a
-        few noisy spot centers was too unstable.
+        Rotation (predict_rotation): median of the yaw changes of the assigned spots
+        with a full rectangle fit, the rotation from a few noisy spot centers was too
+        unstable. Translation: median of the offsets after the rotation about the
+        origin. Both robust against wrong assignments and smoothed.
+
+        Args:
+            moved: Previous center and yaw of each assigned track and its
+                measurement (reliable geometry) in this frame.
         """
         alpha = self.motion_smoothing
-        offset = np.median(moved, axis=0) if moved else np.zeros(2)
+        turn = 0.0
+        if self.predict_rotation:
+            turns = [
+                half_turn(m.fit.pose.yaw - yaw) for _, yaw, m in moved if not m.edge_fit
+            ]
+            turn = float(np.median(turns)) if turns else 0.0
+            self.rotation = (1 - alpha) * self.rotation + alpha * turn
+        rotation = rotation_matrix(turn)
+        offsets = [
+            m.fit.pose.position - rotation @ position for position, _, m in moved
+        ]
+        offset = np.median(offsets, axis=0) if offsets else np.zeros(2)
         self.motion = (1 - alpha) * self.motion + alpha * offset
 
     def _delete_tracks(self, vehicle: Pose2D) -> None:
@@ -506,26 +551,102 @@ class KalmanSpotTracker:
         track.scores.append(measurement.score)
         return track
 
+    def _same_spot(self, a: KalmanTrack, b: KalmanTrack) -> str | None:
+        """Return why two tracks of the same kind describe the same spot.
+
+        Returns:
+            "distance" (centers closer than duplicate_distance), "overlap"
+            (rectangles overlap by more than duplicate_overlap of the smaller one)
+            or None (different spots).
+        """
+        if (
+            self.duplicate_distance > 0
+            and np.linalg.norm(a.position - b.position) < self.duplicate_distance
+        ):
+            return "distance"
+        if self.duplicate_overlap > 0 and overlap(a, b) > self.duplicate_overlap:
+            return "overlap"
+        return None
+
     def _merge_duplicates(self) -> None:
-        """Delete the weaker of two tracks of the same kind that are too close.
+        """Merge two tracks of the same kind that describe the same spot.
 
         Track level non-maximum suppression like the tracking package: the track
         with more detections wins, then the one with the lower uncertainty.
+
+        Duplicates by overlap mostly come from a spot first seen cut off (too short,
+        center shifted) and later completely: the detection is out of the gate of
+        the old track and starts a new one. The winner keeps its id and hits, takes
+        the status votes of the other track and, if only the other one was measured
+        in this frame with a larger rectangle, its geometry (otherwise the spot
+        keeps the wrong size).
         """
         ranked = sorted(
             self.tracks, key=lambda t: (-t.hits, t.position_uncertainty, t.id)
         )
         kept: list[KalmanTrack] = []
         for track in ranked:
-            if all(
-                other.kind != track.kind
-                or np.linalg.norm(other.position - track.position)
-                >= self.duplicate_distance
-                for other in kept
-            ):
+            for other in kept:
+                if other.kind != track.kind:
+                    continue
+                reason = self._same_spot(other, track)
+                if reason == "overlap":
+                    _absorb(other, track)
+                if reason is not None:
+                    break
+            else:
                 kept.append(track)
         kept_ids = {track.id for track in kept}
         self.tracks = [track for track in self.tracks if track.id in kept_ids]
+
+
+def _absorb(winner: KalmanTrack, other: KalmanTrack) -> None:
+    """Merge the status votes and a more complete geometry of a duplicate.
+
+    The geometry of the duplicate is taken if only it was measured in this frame and
+    its rectangle is larger: a cut off view of a spot is always too small, a single
+    worse measurement of an already complete spot is not taken.
+    """
+    for status, weight in other.status_weights.items():
+        winner.status_weights[status] = winner.status_weights.get(status, 0.0) + weight
+    if (
+        other.time_since_update == 0.0
+        and winner.time_since_update > 0.0
+        and other.length * other.width > winner.length * winner.width
+    ):
+        winner.position = other.position.copy()
+        winner.position_cov = other.position_cov.copy()
+        winner.yaw, winner.yaw_var = other.yaw, other.yaw_var
+        winner.length, winner.length_var = other.length, other.length_var
+        winner.width, winner.width_var = other.width, other.width_var
+        winner.time_since_update = 0.0
+        winner.misses = 0
+        winner.hidden = other.hidden
+
+
+def rotation_matrix(angle: float) -> np.ndarray:
+    """Return the 2D rotation matrix of an angle in rad."""
+    cos, sin = math.cos(angle), math.sin(angle)
+    return np.array([[cos, -sin], [sin, cos]])
+
+
+def overlap(a: KalmanTrack, b: KalmanTrack) -> float:
+    """Return the intersection of two track rectangles over the smaller area.
+
+    Returns:
+        Share in [0, 1], 0 without intersection.
+    """
+    reach = (max(a.length, a.width) + max(b.length, b.width)) / 2
+    if np.linalg.norm(a.position - b.position) >= reach:
+        return 0.0  # Too far apart to intersect
+    smaller = min(a.length * a.width, b.length * b.width)
+    if smaller <= 0:
+        return 0.0
+    intersection, _ = cv2.intersectConvexConvex(
+        cv2.convexHull(a.corners().astype(np.float32)),
+        cv2.convexHull(b.corners().astype(np.float32)),
+    )
+    return float(intersection) / smaller
 
 
 def _scalar_update(

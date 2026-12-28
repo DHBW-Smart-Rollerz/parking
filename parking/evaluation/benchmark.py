@@ -81,6 +81,8 @@ class SystemFrame:
     free_annotated: bool  # A free spot is annotated in this frame
     target_id: int | None  # Track id of the target, None: no target
     target_status: str | None  # Annotated status at the target, None: not verifiable
+    # Confirmed tracks per annotated spot that has at least one (duplicate tracks: >1)
+    spot_tracks: tuple[int, ...] = ()
 
 
 # -------------------------------------------------------------------------------
@@ -275,6 +277,10 @@ def _median(values: list[float]) -> float | None:
     return float(np.median(values)) if values else None
 
 
+def _mean(values: list[float]) -> float | None:
+    return float(np.mean(values)) if values else None
+
+
 def _percentile(values: list[float], q: float) -> float | None:
     return float(np.percentile(values, q)) if values else None
 
@@ -353,6 +359,42 @@ def aggregate_frames(frames: list[FrameResult], config: dict) -> dict:
     return metrics
 
 
+def tracks_at_spots(
+    tracks: list[tuple[np.ndarray, str]],
+    annotations: list[BenchSpot],
+    gate: float,
+) -> tuple[int, ...]:
+    """Count the confirmed tracks at each annotated spot (duplicate tracks).
+
+    Every track is assigned to the nearest annotated spot of the same kind within the
+    gate, so a track between two spots counts once.
+
+    Args:
+        tracks: Center (vehicle frame, mm) and kind of the confirmed tracks.
+        annotations: Annotated spots of the frame.
+        gate: Maximum distance of a track center to the annotated center (mm).
+
+    Returns:
+        Number of tracks of each annotated spot that has at least one track.
+    """
+    centers = [
+        a.center if a.center is not None else a.corners.mean(axis=0)
+        for a in annotations
+    ]
+    counts = [0] * len(annotations)
+    for position, kind in tracks:
+        best, nearest = gate, None
+        for index, annotation in enumerate(annotations):
+            if annotation.kind != kind:
+                continue
+            distance = float(np.linalg.norm(centers[index] - position))
+            if distance <= best:
+                best, nearest = distance, index
+        if nearest is not None:
+            counts[nearest] += 1
+    return tuple(c for c in counts if c > 0)
+
+
 def system_metrics(sequences: list[list[SystemFrame]]) -> dict:
     """Return the L3 metrics of the sequences.
 
@@ -361,8 +403,11 @@ def system_metrics(sequences: list[list[SystemFrame]]) -> dict:
 
     Returns:
         Coverage, wrong target rate, switches per 100 frames, time to the first
-        target (mean over the sequences that reach one).
+        target (mean over the sequences that reach one), confirmed tracks per
+        tracked annotated spot and the share of these spots with duplicate tracks
+        (not in the score, see config/benchmark.yaml).
     """
+    spot_tracks = [c for sequence in sequences for f in sequence for c in f.spot_tracks]
     with_free, covered, targets, wrong, verified, switches, frames = 0, 0, 0, 0, 0, 0, 0
     first_times = []
     for sequence in sequences:
@@ -402,6 +447,10 @@ def system_metrics(sequences: list[list[SystemFrame]]) -> dict:
         "target_frames": targets,
         "target_switches_per_100": _ratio(100 * switches, frames),
         "time_to_first_target_s": float(np.mean(first_times)) if first_times else None,
+        "tracks_per_tracked_spot": _mean(spot_tracks),
+        "duplicate_spot_rate": _ratio(
+            sum(c > 1 for c in spot_tracks), len(spot_tracks)
+        ),
     }
 
 

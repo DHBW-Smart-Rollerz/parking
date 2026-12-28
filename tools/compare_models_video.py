@@ -162,12 +162,20 @@ def draw_tile(
     *,
     config: dict,
     benchmark_config: dict,
+    vehicle_pose: object = None,
+    field_of_view: object = None,
 ) -> np.ndarray:
-    """Run the model and the pipeline on one image and draw the tile."""
+    """Run the model and the pipeline on one image and draw the tile.
+
+    vehicle_pose and field_of_view are passed to ParkingPipeline.update (None: vehicle
+    frame without pose, everything visible).
+    """
     show = config["show"]
     stamp = bench.frame_number(sample) / config["video"]["source_fps"]
     spots = tile.detector.predict(image)
-    result = tile.pipeline.update(spots, stamp=stamp)
+    result = tile.pipeline.update(
+        spots, vehicle_pose, stamp=stamp, field_of_view=field_of_view
+    )
     classes = tile.pipeline.classes
 
     if show["pipeline"]:

@@ -160,6 +160,49 @@ def test_duplicates_are_merged():
     assert tracks[0].id == 1
 
 
+def test_duplicates_shifted_by_half_a_spot_are_merged_by_overlap():
+    # 175 mm apart (half a perpendicular spot): not merged by the center distance
+    frames = [[measurement(1000, -400)], [measurement(1000, -225)]]
+    without = run(tracker(max_distance=0.1, duplicate_overlap=0.0), frames)
+    assert len(without) == 2
+    merged = run(tracker(max_distance=0.1, duplicate_overlap=0.3), frames)
+    assert len(merged) == 1
+
+
+def test_merged_duplicate_takes_the_newer_geometry():
+    # First seen cut off (400 mm long, center shifted), then completely: the new
+    # detection is out of the gate, the merged track keeps its id and takes the size
+    spot_tracker = tracker(duplicate_overlap=0.3)
+    short = measurement(1000, -400)
+    short = Measurement(
+        short.kind,
+        short.status,
+        short.score,
+        fit_rectangle(
+            Pose2D(1050, -400, 0.0).to_parent(rectangle_template(400, 350)), 500, 350
+        ),
+        short.valid,
+        visible_corners=4,
+        distance=1000.0,
+    )
+    for _ in range(4):
+        spot_tracker.update([short])
+    tracks = spot_tracker.update([measurement(820, -400)])
+    assert len(tracks) == 1
+    assert tracks[0].id == 0
+    assert tracks[0].position[0] == pytest.approx(820, abs=5)
+    assert tracks[0].length == pytest.approx(500, abs=5)
+
+
+def test_neighbors_are_not_merged_by_overlap():
+    # Neighboring perpendicular spots share an edge, no overlap
+    tracks = run(
+        tracker(duplicate_overlap=0.3),
+        [[measurement(1000, -400), measurement(1000, -750)]] * 3,
+    )
+    assert len(tracks) == 2
+
+
 # --- Lifecycle ------------------------------------------------------------------
 
 
@@ -202,6 +245,28 @@ def test_common_motion_in_vehicle_frame():
     assert len(tracks) == 1
     assert tracks[0].id == 0
     assert spot_tracker.motion[0] == pytest.approx(-150, abs=30)
+
+
+def test_common_rotation_in_vehicle_frame():
+    # The vehicle turns by 3 deg per frame: static spots rotate the other way about
+    # the origin of the vehicle frame
+    step = math.radians(-3)
+    spots = [(1500, -400), (1500, 400), (1500, -750)]
+
+    def frame(i):
+        angle = step * i
+        rotation = np.array(
+            [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]]
+        )
+        return [
+            measurement(*(rotation @ np.array(center)), yaw=angle) for center in spots
+        ]
+
+    spot_tracker = tracker(predict_rotation=True)
+    tracks = run(spot_tracker, [frame(i) for i in range(10)], moving_frame=True)
+    assert len(tracks) == 3
+    assert spot_tracker.rotation == pytest.approx(step, abs=math.radians(0.5))
+    assert np.linalg.norm(spot_tracker.motion) < 30
 
 
 # --- Integration ----------------------------------------------------------------

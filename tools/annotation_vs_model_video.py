@@ -11,7 +11,11 @@ Usage:
     python3 src/parking/tools/annotation_vs_model_video.py \
         src/parking/data/BEV_PARKING_calib_2026-10-28/<dataset> \
         --output src/parking/runs/videos/annotation_vs_model.mp4 \
-        [--model <.pt|OpenVINO folder|.hef>] [--benchmark <results/name.json>]
+        [--model <.pt|OpenVINO folder|.hef>] [--benchmark <results/name.json>] \
+        [--planning-config <yaml>] [--odometry] [--field-of-view]
+
+--odometry and --field-of-view run the pipeline like on the vehicle (see
+tools/benchmark.py), use the same options as the benchmark run of --benchmark.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from camera_preprocessing.transformation.coordinate_transform import (
 )
 
 from parking.perception import model
+from parking.perception.geometry import Pose2D
 from parking.perception.view import create_view
 from parking.pipeline import ParkingPipeline
 from parking.training.dataset import cvat_labels, load_cvat_xml
@@ -130,6 +135,12 @@ def main() -> None:  # noqa: PLR0915 - linear script
     parser.add_argument("--fps", type=float, default=3.0, help="Video frame rate")
     parser.add_argument("--source-fps", type=float, default=30.0)
     parser.add_argument("--tile-width", type=int, default=720)
+    parser.add_argument(
+        "--odometry", action="store_true", help="Pose of the visual odometry"
+    )
+    parser.add_argument(
+        "--field-of-view", action="store_true", help="Field of view like the node"
+    )
     args = parser.parse_args()
 
     model_config = yaml.safe_load((PACKAGE_DIR / args.model_config).read_text())
@@ -169,6 +180,16 @@ def main() -> None:  # noqa: PLR0915 - linear script
     samples = [s for f in xml_files for s in load_cvat_xml(f, args.dataset, labels)]
     samples.sort(key=videos.bench.frame_number)
 
+    border = int(model_config.get("visibility_border", 8))
+    odometry = None
+    if args.odometry:
+        from visual_odometry import VisualOdometry  # noqa: PLC0415 - tools/
+
+        vehicle = tile.pipeline.vehicle
+        odometry = VisualOdometry(
+            view, vehicle.footprint(Pose2D(vehicle.rear_axle_x, 0, 0))
+        )
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     writer = None
     for index, sample in enumerate(samples):
@@ -183,6 +204,10 @@ def main() -> None:  # noqa: PLR0915 - linear script
             view,
             config=config,
             benchmark_config=benchmark_config,
+            vehicle_pose=None if odometry is None else odometry.update(image),
+            field_of_view=view.field_of_view(image, border)
+            if args.field_of_view
+            else None,
         )
         left = annotation_tile(
             image,

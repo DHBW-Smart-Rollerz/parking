@@ -65,6 +65,13 @@ tracker:
     max_x: 3000.0 # Spots farther from the vehicle (forward/backward) are deleted
     max_y: 2000.0 # Spots farther from the vehicle (left/right) are deleted
     duplicate_distance: 150.0 # Spots of the same kind closer than this are merged (0: off)
+    # Spots of the same kind whose rectangles overlap by more than this share of the
+    # smaller one are merged (0: off). Mostly a spot first seen cut off (too short)
+    # and later completely: the merged track takes the larger rectangle. Emulated
+    # Hailo INT8, test drives v4/v5, with visual odometry: spots with a duplicate
+    # track 7.7 % -> 0 % / 0.3 % -> 0 %, coverage and wrong targets unchanged.
+    # 0.3 merged neighbors (1 wrong target on v4, coverage v5 -14 points).
+    duplicate_overlap: 0.5
     # --- Association ---
     # Gate of the Mahalanobis distance of (x, y, yaw), 3.37: chi^2 99 %, 3 DoF.
     # Neighboring perpendicular spots are 350 mm apart, with sigma_pos_init and r_pos
@@ -92,6 +99,10 @@ tracker:
     min_status_probability: 0.8 # Minimum probability of "free" for a target
     # --- Without pose (vehicle frame) ---
     predict_motion: true # Predict the common motion of all spots
+    # Also predict the rotation, from the yaw change of the assigned spots. Emulated
+    # Hailo INT8 on v4 without pose: coverage 0.776 -> 0.825, target switches per 100
+    # frames 3.8 -> 2.4 (v5 unchanged). No effect with a pose.
+    predict_rotation: true
     motion_smoothing: 0.4 # Weight of a new motion estimate
   ema:
     gate: 250 # Maximum distance of the centers for the association

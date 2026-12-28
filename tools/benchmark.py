@@ -7,7 +7,12 @@ config/benchmark.yaml (parking/evaluation/benchmark.py, chapter 11 of the paper)
 
 - L1 detection, L2 geometry: per annotated frame
 - L3 system: pipeline over each dataset as one sequence, in the vehicle frame (the
-  test sets have no pose); time stamps from the frame number in the file name / fps
+  test sets have no pose); time stamps from the frame number in the file name / fps.
+  Like on the vehicle with --odometry (pose of tools/visual_odometry.py in place of
+  the pose_estimation) and --field-of-view (spots out of the camera image are kept
+  hidden, like the parking node). Both are off by default, so the leaderboard stays
+  comparable. Also reported, not scored: confirmed tracks per annotated spot
+  (duplicate tracks).
 - L4 latency: detector + pipeline per frame on THIS machine (for the gate G2 it has
   to be measured on the NUC)
 
@@ -18,7 +23,8 @@ Usage:
     python3 src/parking/tools/benchmark.py \
         src/parking/data/BEV_PARKING/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43 \
         [--model src/parking/models/yolo_pose_parking_bev.pt] [--name yolo26n_800] \
-        [--fps 30] [--max-images 50] [--out src/parking/docs/benchmark]
+        [--fps 30] [--max-images 50] [--out src/parking/docs/benchmark] \
+        [--odometry] [--field-of-view]
 """
 
 from __future__ import annotations
@@ -56,8 +62,10 @@ from parking.evaluation.benchmark import (
     rating,
     score,
     system_metrics,
+    tracks_at_spots,
 )
 from parking.perception import model
+from parking.perception.geometry import Pose2D
 from parking.perception.parking_spot import ParkingSpot
 from parking.perception.view import create_view
 from parking.pipeline import ParkingPipeline
@@ -82,6 +90,16 @@ def main() -> None:  # noqa: PLR0915 - linear script
     )
     parser.add_argument("--max-images", type=int, default=0, help="0: all")
     parser.add_argument("--out", type=Path, default=PACKAGE_DIR / "docs" / "benchmark")
+    parser.add_argument(
+        "--odometry",
+        action="store_true",
+        help="Track with the pose of the visual odometry (like with pose_estimation)",
+    )
+    parser.add_argument(
+        "--field-of-view",
+        action="store_true",
+        help="Keep spots out of the camera image hidden (like the parking node)",
+    )
     args = parser.parse_args()
     for dataset in args.datasets:
         if not any(dataset.glob("annotations*.xml")):
@@ -104,6 +122,13 @@ def main() -> None:  # noqa: PLR0915 - linear script
     )
     name = args.name or model_path.stem
     classes = planning["classes"]
+    border = int(
+        yaml.safe_load((PACKAGE_DIR / args.model_config).read_text()).get(
+            "visibility_border", 8
+        )
+    )
+    if args.odometry:
+        from visual_odometry import VisualOdometry  # noqa: PLC0415 - tools/
 
     frame_results, frame_sequences, system_sequences, latencies = [], [], [], []
     warmed_up = False
@@ -116,6 +141,12 @@ def main() -> None:  # noqa: PLR0915 - linear script
             samples = samples[: args.max_images]
         labels = cvat_labels(next(iter(sorted(dataset.glob("annotations*.xml")))))
         pipeline = ParkingPipeline(planning)  # one sequence: fresh tracker
+        odometry = None
+        if args.odometry:
+            outline = pipeline.vehicle.footprint(
+                Pose2D(pipeline.vehicle.rear_axle_x, 0, 0)
+            )
+            odometry = VisualOdometry(view, outline)
         frames, system = [], []
         for sample in samples:
             image = cv2.imread(str(sample.image_path), cv2.IMREAD_GRAYSCALE)
@@ -125,9 +156,18 @@ def main() -> None:  # noqa: PLR0915 - linear script
                 detector.predict(image)
                 warmed_up = True
 
+            # On the vehicle the pose comes from the pose_estimation: not timed
+            vehicle_pose = None if odometry is None else odometry.update(image)
             start = time.perf_counter()
             spots = detector.predict(image)
-            result = pipeline.update(spots, stamp=frame_number(sample) / args.fps)
+            result = pipeline.update(
+                spots,
+                vehicle_pose,
+                stamp=frame_number(sample) / args.fps,
+                field_of_view=view.field_of_view(image, border)
+                if args.field_of_view
+                else None,
+            )
             latencies.append(1000 * (time.perf_counter() - start))
 
             annotations = [
@@ -149,6 +189,15 @@ def main() -> None:  # noqa: PLR0915 - linear script
                     else classify_target(
                         target.spot.position,
                         target.track.kind,
+                        annotations,
+                        config["matching"]["target_gate"],
+                    ),
+                    spot_tracks=tracks_at_spots(
+                        [
+                            (c.spot.position, c.track.kind)
+                            for c in result.candidates
+                            if pipeline.tracker.confirmed(c.track)
+                        ],
                         annotations,
                         config["matching"]["target_gate"],
                     ),
@@ -174,6 +223,11 @@ def main() -> None:  # noqa: PLR0915 - linear script
         "frames": len(frame_results),
         "machine": cpu_name(),
         "commit": git_commit(),
+        "pipeline": {
+            "planning_config": args.planning_config,
+            "odometry": args.odometry,
+            "field_of_view": args.field_of_view,
+        },
         "score": scored["score"],
         "score_interval": interval,
         "rating": rating(scored["score"], config)
@@ -333,6 +387,7 @@ def run_report(run: dict, config: dict) -> str:
         f"| Commit parking | {run['commit']} |",
         f"| Testdaten | {', '.join(run['datasets'])} ({run['frames']} Bilder) |",
         f"| Messrechner | {run['machine']} |",
+        f"| Pipeline | {pipeline_options(run)} |",
         "",
         "## Gates",
         "",
@@ -421,6 +476,10 @@ def run_report(run: dict, config: dict) -> str:
         f"({pct(m['wrong_target_rate'])}) |",
         f"| Zielwechsel je 100 Bilder | {fmt(m['target_switches_per_100'])} |",
         f"| Zeit bis zum ersten Ziel | {fmt(m['time_to_first_target_s'], ' s')} |",
+        "| Bestaetigte Tracks je annotiertem Platz mit Track (nicht im Score) | "
+        f"{fmt(m.get('tracks_per_tracked_spot'))} |",
+        "| Plaetze mit doppeltem Track (nicht im Score) | "
+        f"{pct(m.get('duplicate_spot_rate'))} |",
         "",
         "## L4 Laufzeit (Detektor + Pipeline, dieser Rechner)",
         "",
@@ -429,6 +488,18 @@ def run_report(run: dict, config: dict) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def pipeline_options(run: dict) -> str:
+    """Settings of the pipeline of a run (older runs: the defaults)."""
+    options = run.get("pipeline", {})
+    frame = (
+        "Pose der visuellen Odometrie"
+        if options.get("odometry")
+        else "Fahrzeug-KS ohne Pose"
+    )
+    view = ", Sichtfeld wie im Node" if options.get("field_of_view") else ""
+    return f"{options.get('planning_config', 'config/planning.yaml')}, {frame}{view}"
 
 
 def leaderboard(results_dir: Path) -> str:
