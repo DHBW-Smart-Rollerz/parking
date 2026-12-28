@@ -135,6 +135,8 @@ Notes:
   - `export_openvino.py`: OpenVINO export for the NUC (on a laptop with i5-1145G7 about 50 ms instead of 93 ms per image, on the NUC still to be measured)
   - `convert_dataset_calibration.py`: converts annotated datasets to a new calibration
   - `measure_latency.py`: latency camera image -> `/parking/path` on the running system
+  - `profile_latency.py`: latency per stage (network, Hailo decoding, conversion, pipeline) on a test drive, `--fake-chip` for a HEF without Hailo
+  - `hailo/`: compilation of the HEF for the Hailo-8, emulation of quantized models (`hailo/README.md`)
 - `resource/`: Contains the package name (required to build with colcon)
 - `parking`: Contains all nodes and sources for the ros package
 - `test/`: Contains all tests

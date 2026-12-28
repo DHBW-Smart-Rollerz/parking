@@ -61,6 +61,22 @@ FULL_CORNERS = 4
 MIN_NOISE_FRACTION = 0.1
 
 
+def inverse_2x2(matrix: np.ndarray) -> np.ndarray:
+    """Return the inverse of a 2x2 matrix in closed form.
+
+    np.linalg.inv/solve call LAPACK, which can wait for the threads of OpenBLAS: with
+    a busy CPU single calls took up to 10 ms instead of 20 us.
+
+    Args:
+        matrix: Invertible matrix with shape (2, 2) (here: covariances).
+
+    Returns:
+        The inverse with shape (2, 2).
+    """
+    (a, b), (c, d) = matrix
+    return np.array([[d, -b], [-c, a]]) / (a * d - b * c)
+
+
 def half_turn(angle: float) -> float:
     """Wrap an angle to [-pi/2, pi/2) (rectangles are symmetric by 180 deg).
 
@@ -389,7 +405,7 @@ class KalmanSpotTracker:
         pose = measurement.fit.pose
         innovation = pose.position - track.position
         s_position = track.position_cov + np.eye(2) * noise.position**2
-        d_squared = float(innovation @ np.linalg.solve(s_position, innovation))
+        d_squared = float(innovation @ inverse_2x2(s_position) @ innovation)
         d_yaw = half_turn(pose.yaw - track.yaw)
         d_squared += d_yaw**2 / (track.yaw_var + noise.yaw**2)
         distance = math.sqrt(max(d_squared, 0.0))
@@ -414,7 +430,7 @@ class KalmanSpotTracker:
 
         # Center: 2D Kalman update with H = I
         s = track.position_cov + np.eye(2) * noise.position**2
-        gain = track.position_cov @ np.linalg.inv(s)
+        gain = track.position_cov @ inverse_2x2(s)
         track.position = track.position + gain @ (fit.pose.position - track.position)
         track.position_cov = (np.eye(2) - gain) @ track.position_cov
 

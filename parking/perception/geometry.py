@@ -281,6 +281,64 @@ def fit_rigid_transform(
 HIDDEN_CORNER_WEIGHT = 0.01
 # With fewer visible corners, the guessed corners select the corner assignment
 MIN_CORNERS_FOR_ASSIGNMENT = 3
+# The 8 assignments of the detected corners to the template corners (2 directions,
+# 4 start corners), in the order of the former loop: index of the detected corner
+# of every template corner
+ASSIGNMENTS = np.array(
+    [
+        np.roll(np.arange(4)[::direction], -shift)
+        for direction in (1, -1)
+        for shift in range(4)
+    ]
+)
+
+
+def _fit_rigid_batch(
+    source: np.ndarray, targets: np.ndarray, weights: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """fit_rigid_transform for a batch of targets of the same source points.
+
+    Args:
+        source: Points with shape (N, 2).
+        targets: Corresponding points with shape (B, N, 2).
+        weights: Weights with shape (B, N).
+
+    Returns:
+        Yaw (B,), translation (B, 2) and the transformed source points (B, N, 2).
+    """
+    weights = weights / weights.sum(axis=1, keepdims=True)
+    source_center = weights @ source  # (B, 2)
+    target_center = np.sum(weights[..., None] * targets, axis=1)
+    source_centered = source[None] - source_center[:, None]
+    target_centered = targets - target_center[:, None]
+    cross = np.sum(
+        weights
+        * (
+            source_centered[..., 0] * target_centered[..., 1]
+            - source_centered[..., 1] * target_centered[..., 0]
+        ),
+        axis=1,
+    )
+    dot = np.sum(weights * np.sum(source_centered * target_centered, axis=2), axis=1)
+    yaw = np.arctan2(cross, dot)
+    cos, sin = np.cos(yaw), np.sin(yaw)
+    # Rotation R = [[cos, -sin], [sin, cos]] written out (tiny arrays: fewer calls)
+    translation = target_center - np.stack(
+        [
+            cos * source_center[:, 0] - sin * source_center[:, 1],
+            sin * source_center[:, 0] + cos * source_center[:, 1],
+        ],
+        axis=1,
+    )
+    cos, sin = cos[:, None], sin[:, None]
+    fitted = np.stack(
+        [
+            cos * source[:, 0] - sin * source[:, 1] + translation[:, :1],
+            sin * source[:, 0] + cos * source[:, 1] + translation[:, 1:],
+        ],
+        axis=2,
+    )
+    return yaw, translation, fitted
 
 
 def _fit_rectangle(
@@ -299,28 +357,26 @@ def _fit_rectangle(
     # residual of all corners.
     select_by_all = int(visible.sum()) < MIN_CORNERS_FOR_ASSIGNMENT
 
-    best: tuple[float, float, Pose2D, np.ndarray] | None = None
-    for direction in (1, -1):
-        for shift in range(4):
-            # Detected corner of every template corner
-            order = np.roll(np.arange(4)[::direction], -shift)
-            target = corners[order]
-            residual_weight = residual_weights[order]
-            pose = fit_rigid_transform(template, target, weights[order])
-
-            errors = np.sum((pose.to_parent(template) - target) ** 2, axis=1)
-            residual = float(np.sqrt(np.sum(residual_weight * errors)))
-            selection = residual
-            if select_by_all:
-                all_pose = fit_rigid_transform(template, target)
-                all_errors = np.sum((all_pose.to_parent(template) - target) ** 2, 1)
-                selection = float(np.sqrt(np.mean(all_errors)))
-            if best is None or selection < best[0]:
-                best = (selection, residual, pose, target)
-
-    _, residual, pose, target = best  # type: ignore[misc]
+    # All 8 assignments at once: detected corner of every template corner
+    targets = corners[ASSIGNMENTS]  # (8, 4, 2)
+    yaw, translation, fitted = _fit_rigid_batch(template, targets, weights[ASSIGNMENTS])
+    errors = np.sum((fitted - targets) ** 2, axis=2)  # (8, 4)
+    residuals = np.sqrt(np.sum(residual_weights[ASSIGNMENTS] * errors, axis=1))
+    selection = residuals
+    if select_by_all:
+        _, _, all_fitted = _fit_rigid_batch(
+            template, targets, np.ones(ASSIGNMENTS.shape)
+        )
+        selection = np.sqrt(np.mean(np.sum((all_fitted - targets) ** 2, axis=2), 1))
+    best = int(np.argmin(selection))  # First minimum, like the former loop
+    residual = float(residuals[best])
+    target = targets[best]
     # The rectangle is symmetric, use the yaw in [-90, 90) deg
-    pose = Pose2D(pose.x, pose.y, normalize_angle(2 * pose.yaw) / 2)
+    pose = Pose2D(
+        float(translation[best, 0]),
+        float(translation[best, 1]),
+        normalize_angle(2 * float(yaw[best])) / 2,
+    )
     local = pose.to_local(target)
     return RectangleFit(
         pose=pose,

@@ -34,6 +34,12 @@ yolo_pose:
     image_size: [736, 800]
     corner_visibility: keypoint_confidence
     keypoint_threshold: 0.5
+    # Only the Hailo backend (model_path ending in .hef): corners = mean of the
+    # candidates of the same class overlapping the detection by more than this IoU,
+    # weighted with their scores (0: off). INT8 gives neighbouring anchors the same
+    # score but corners several px apart. Emulated INT8 on the test drive: centre
+    # error 12.0 -> 10.6 mm (FP32 10.1), target coverage 0.765 -> 0.770.
+    keypoint_fusion_iou: 0.5
 
 # Minimum score of a detected parking spot [0, 1]
 score_threshold: 0.3

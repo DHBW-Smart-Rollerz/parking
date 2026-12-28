@@ -181,6 +181,8 @@ def generate_launch_description() -> LaunchDescription:
                         ),
                     },
                 ],
+                # Tiny matrices: no OpenBLAS threads (latency spikes on a busy CPU)
+                additional_env={"OPENBLAS_NUM_THREADS": "1"},
             ),
             Node(
                 package="parking",

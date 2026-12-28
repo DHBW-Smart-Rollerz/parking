@@ -43,6 +43,10 @@ class YoloParkingSpotModel(ParkingSpotModel):
             list[Detection]: class id, score, corners in px of the image with shape
                 (4, 2) and confidence per corner per parking spot
         """
+        if hasattr(self.network, "detect"):
+            # Hailo: decoding and NMS with NumPy on the grayscale image, same
+            # detections as predict without its tensors and result objects
+            return self.network.detect(image, conf=self.cfg["score_threshold"])
         # Ultralytics expects a BGR image, the training images were loaded the same way
         result = self.network.predict(
             cv2.cvtColor(image, cv2.COLOR_GRAY2BGR),
@@ -86,7 +90,10 @@ class YoloParkingSpotModel(ParkingSpotModel):
                 HailoPoseNetwork,
             )
 
-            self.network = HailoPoseNetwork(path)
+            self.network = HailoPoseNetwork(
+                path,
+                keypoint_fusion_iou=self.detector_config.get("keypoint_fusion_iou", 0),
+            )
         else:
             self.network = YOLO(path, task="pose")
         names = self.network.names

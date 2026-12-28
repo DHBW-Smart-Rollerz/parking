@@ -27,10 +27,14 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
 from pathlib import Path
+
+# Like the node (launch file): NumPy without OpenBLAS threads, before importing it
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import cv2
 import numpy as np

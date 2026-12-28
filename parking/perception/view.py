@@ -69,6 +69,13 @@ def camera_area(image: np.ndarray, border: int = 8) -> np.ndarray:
 class ImageView:
     """View of camera_preprocessing (bird's eye view or undistorted image)."""
 
+    # Images until the mask of the camera area is computed again (camera_area). The
+    # black area of the views is fixed by the calibration, recomputing the
+    # morphology of the whole image for every image costs about 1 ms.
+    AREA_REFRESH = 30
+    _area: tuple[tuple, np.ndarray] | None = None  # (key, mask) of camera_area
+    _area_age = 0
+
     def __init__(self, transform: CoordinateTransform, *, birds_eye: bool):
         """Initialize the ImageView.
 
@@ -85,6 +92,29 @@ class ImageView:
     def prepare(self, image: np.ndarray) -> np.ndarray:
         """Turn the subscribed image into the input image of the detector."""
         return image
+
+    def camera_area(self, image: np.ndarray, border: int = 8) -> np.ndarray:
+        """Return the mask of the camera area (camera_area), cached.
+
+        Computed again after AREA_REFRESH images or for another image size.
+
+        Args:
+            image: Image of this view (after prepare).
+            border: Distance to the black area and the image border in px.
+
+        Returns:
+            Mask (uint8, 1: camera content) with the shape of the image.
+        """
+        key = (image.shape, border)
+        if (
+            self._area is None
+            or self._area[0] != key
+            or self._area_age >= (self.AREA_REFRESH)
+        ):
+            self._area = (key, camera_area(image, border))
+            self._area_age = 0
+        self._area_age += 1
+        return self._area[1]
 
     def field_of_view(
         self, image: np.ndarray, border: int = 8
@@ -106,7 +136,7 @@ class ImageView:
 
         def visible(points: np.ndarray) -> np.ndarray:
             if not masks:
-                masks.append(camera_area(image, border))
+                masks.append(self.camera_area(image, border))
             mask = masks[0]
             pixels = self.world_to_image(np.asarray(points, dtype=float))
             if pixels is None:

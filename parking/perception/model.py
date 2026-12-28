@@ -11,7 +11,6 @@ from rclpy.logging import get_logger
 
 from parking.perception.network import ParkingNet, decode
 from parking.perception.parking_spot import ParkingSpot
-from parking.perception.view import camera_area
 
 if TYPE_CHECKING:
     from parking.perception.view import ImageView
@@ -72,14 +71,31 @@ class ParkingSpotModel:
         """
         if self.network is None:
             return []
+        return self.to_spots(image, self._detect(image))
 
-        detections = self._detect(image)
+    def to_spots(
+        self, image: np.ndarray, detections: list[Detection]
+    ) -> list[ParkingSpot]:
+        """Converts the detections of the network into parking spots.
+
+        Args:
+            image (np.ndarray): grayscale image of the view (ImageView.prepare)
+            detections (list[Detection]): result of _detect
+
+        Returns:
+            list[ParkingSpot]: detected parking spots in the vehicle frame
+        """
         # Which corners are reliable: "image_area" (not in the black area of the bird's
         # eye view) or "keypoint_confidence" (confidence of the network per corner,
         # for networks trained with the corner visibility of yolo_export)
         mode = self.detector_config.get("corner_visibility", "image_area")
         threshold = self.detector_config.get("keypoint_threshold", 0.5)
-        valid_area = self._valid_area(image) if detections else None
+        # The mask (morphology over the whole image) only for the corners without
+        # a confidence of the network
+        needs_area = mode != "keypoint_confidence" or any(
+            conf is None for *_, conf in detections
+        )
+        valid_area = self._valid_area(image) if detections and needs_area else None
 
         spots = []
         for class_id, score, corners_px, corner_conf in detections:
@@ -116,7 +132,7 @@ class ParkingSpotModel:
         Returns:
             np.ndarray: mask with the same shape as the image, eroded by the border
         """
-        return camera_area(image, int(self.cfg.get("visibility_border", 8)))
+        return self.view.camera_area(image, int(self.cfg.get("visibility_border", 8)))
 
     def _on_image_border(
         self, corners_px: np.ndarray, shape: tuple[int, ...]

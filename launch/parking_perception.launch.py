@@ -40,6 +40,9 @@ def generate_launch_description():
                     {"debug": debug},
                     params_file,
                 ],
+                # NumPy without OpenBLAS threads: the matrices are tiny, waiting for
+                # the threads caused latency spikes of up to 10 ms on a busy CPU
+                additional_env={"OPENBLAS_NUM_THREADS": "1"},
             ),
         ]
     )
