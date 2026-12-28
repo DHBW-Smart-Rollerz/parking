@@ -1,11 +1,45 @@
 # Hailo-8
 
 The YOLO pose model can run on the Hailo-8 of the NUC. The chip runs the network up
-to the 9 head convolutions (INT8). The YOLO decoding runs on the CPU:
-`<model>_hailo_decode.onnx` is the cut-off rest of the ONNX graph and runs with
-OpenVINO. NMS and scaling are the ones of Ultralytics
-(`parking/perception/hailo_network.py`). A `model_path` ending in `.hef` selects
-this backend in `YoloParkingSpotModel`.
+to the 9 head convolutions (INT8). The rest of the YOLO26 pose head runs on the CPU
+with NumPy (`parking/perception/hailo_network.py`): only the anchors whose best class
+score is above the threshold are decoded, then class-aware NMS and scaling like
+Ultralytics. On the FP32 outputs the detections equal the ONNX/OpenVINO model (all
+frames of the test drive, `test/test_hailo_network.py`). `<model>_hailo_decode.onnx`
+(the cut-off rest of the ONNX graph) must lie next to the HEF, only its metadata
+(classes, keypoint shape, input size) is used. A `model_path` ending in `.hef`
+selects this backend in `YoloParkingSpotModel`. The HEF input is uint8 NHWC with 3
+(RGB) or 1 channel (gray, first convolution folded), the backend reads it from the
+HEF and letterboxes the gray image directly.
+
+Keypoint fusion (`keypoint_fusion_iou` in `config/model.yaml`, default 0.5): INT8
+gives neighbouring anchors exactly the same score but corners several px apart, so
+the NMS picks one of them at random. The corners of a detection are the mean of the
+candidates of the same class overlapping it by more than the IoU, weighted with the
+scores (emulated INT8 on the test drive):
+
+| Variant (emulation) | Corner error visible | Centre error median / p90 | Located 18 mm / 5 deg | Min. class recall | Target coverage |
+| --- | --- | --- | --- | --- | --- |
+| INT8 | 21.9 mm | 12.0 / 37.1 mm | 69.7 % | 70.9 % | 76.5 % |
+| INT8 + fusion 0.5 | 19.9 mm | 10.6 / 33.4 mm | 73.0 % | 70.9 % | 77.0 % |
+| 16 bit keypoint branch | 11.8 mm | 10.2 / 33.3 mm | 72.5 % | 67.3 % | 61.2 % |
+| 16 bit keypoint branch + fusion 0.5 | 11.0 mm | 9.9 / 33.9 mm | 74.3 % | 67.3 % | 64.5 % |
+| FP32 (OpenVINO) | 10.1 mm | 10.1 / 35.3 mm | | 70.9 % | 69.9 % |
+
+With fusion, plain INT8 reaches nearly the FP32 centre error (the rectangle fit
+uses the known size of the spot, the corner error matters less) with better target
+coverage than the 16 bit branch, and it is the cheaper network on the chip.
+
+Latency per stage (chip, decoding, conversion, pipeline) on the NUC:
+
+```bash
+python3 src/parking/tools/profile_latency.py \
+    src/parking/data/BEV_PARKING_calib_2026-10-28/BEV_Dataset_v4_rosbag2_2026_10_28-13_36_43 \
+    --model src/parking/models/<model>.hef
+```
+
+Without Hailo, `--fake-chip src/parking/models/<model>.onnx` replaces the chip by the
+cached FP32 outputs of the ONNX front part and shows the CPU time of the machine.
 
 ## Compile (laptop, x86)
 
